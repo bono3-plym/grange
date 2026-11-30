@@ -5,6 +5,7 @@ defmodule GrangeWeb.FarmChannelTest do
   import Grange.FarmFixtures
 
   alias Grange.{Accounts, Barn, Farm, FarmProps, FarmStore, Inventory, NpcQuest, Repo}
+
   alias GrangeWeb.ChannelCase, as: Helper
   alias GrangeWeb.Presence
 
