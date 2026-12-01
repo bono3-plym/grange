@@ -75,7 +75,7 @@ export class MarketplaceScene extends WalkingScene {
 						MARKETPLACE_REALTOR_ENTRANCE.x,
 						MARKETPLACE_REALTOR_ENTRANCE.y,
 					),
-					prompt: "Press E or Enter to visit the realtor",
+					prompt: "Press E to visit the realtor",
 					radius: 90,
 					action: onOpenRealtor,
 				},

@@ -75,8 +75,8 @@ export class FarmTravel {
 			onOpenBrewery &&
 			withinBreweryReach(player.pos, breweryPosition)
 		) {
-			this.setPrompt("Press E or Enter to open the brewery");
-			if (input.consumePress("KeyE", "Enter")) onOpenBrewery();
+			this.setPrompt("Press E to open the brewery");
+			if (input.consumePress("KeyE")) onOpenBrewery();
 			return;
 		}
 		const nearTrain = isNearFarmTrain(player.pos.x, player.pos.y);
