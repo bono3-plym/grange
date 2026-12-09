@@ -4,12 +4,11 @@ import type { BreweryStatus } from "../../shared/types";
 import type { ItemId } from "../inventory/items";
 import { ITEMS } from "../inventory/items";
 import {
-	BREW_CYCLE_MS,
+	BREW_BATCH_SIZE,
 	BREW_CROP_ORDER,
 	BREW_EXPLANATION,
-	BREW_MAX_STACK,
+	BREW_HOUR_MS,
 	BREW_RECIPES,
-	brewClickCount,
 	formatBrewCountdown,
 } from "./breweryData";
 import "./brewery.css";
@@ -19,7 +18,7 @@ interface BreweryWindowProps {
 	barn: Record<string, number>;
 	message: string | null;
 	busy: boolean;
-	onInsert: (item: string, count?: number) => void;
+	onInsert: (item: string) => void;
 	onRemove: () => void;
 	onStart: () => void;
 	onClose: () => void;
@@ -64,21 +63,12 @@ export function BreweryWindow({
 	const inputDef = defOf(brewery?.input_item);
 	const outputDef = defOf(brewery?.output_item);
 	const lastDef = defOf(brewery?.last_output);
-	const inputStock = brewery?.input_item
-		? (barn[brewery.input_item] ?? 0)
-		: 0;
-	const addCount = brewery?.input_item
-		? Math.min(10, inputStock, BREW_MAX_STACK - brewery.input_count)
-		: 0;
 	const brewing = brewery?.status === "brewing";
-	const total =
-		brewery?.started_at && brewery.ready_at
-			? Math.max(1, brewery.ready_at - brewery.started_at)
-			: BREW_CYCLE_MS;
+	const total = brewery?.started_at && brewery.ready_at
+		? Math.max(1, brewery.ready_at - brewery.started_at)
+		: BREW_HOUR_MS;
 	const remaining = brewery?.ready_at ? Math.max(0, brewery.ready_at - now) : 0;
-	const progress = brewing
-		? Math.min(1, Math.max(0, (total - remaining) / total))
-		: 0;
+	const progress = brewing ? Math.min(1, Math.max(0, (total - remaining) / total)) : 0;
 
 	return (
 		<div className="market-overlay">
@@ -127,20 +117,20 @@ export function BreweryWindow({
 									<div className="brewery-row">
 										{inputDef && <img src={inputDef.icon} alt="" />}
 										<span>
-											{brewery.input_count} ×{" "}
-											{inputDef?.name ?? brewery.input_item} →{" "}
+											10 {inputDef?.name ?? brewery.input_item} →{" "}
 											{outputDef?.name ?? brewery.output_item}
 										</span>
 									</div>
 									<p className="brewery-timer" data-testid="brewery-timer">
-										{remaining <= 0 ? "Ready…" : formatBrewCountdown(remaining)}
+										{remaining <= 0
+											? "Ready…"
+											: formatBrewCountdown(remaining)}
 									</p>
 									<div className="brewery-progress" aria-hidden="true">
 										<span style={{ width: `${progress * 100}%` }} />
 									</div>
 									<p className="brewery-hint">
-										One item every 30 seconds. Finished items go straight to
-										your barn.
+										The finished batch goes straight to your barn.
 									</p>
 								</section>
 							)}
@@ -151,16 +141,10 @@ export function BreweryWindow({
 									<div className="brewery-row">
 										{inputDef && <img src={inputDef.icon} alt="" />}
 										<span>
-											{brewery.input_count} ×{" "}
-											{inputDef?.name ?? brewery.input_item} →{" "}
+											{brewery.input_count} {inputDef?.name ?? brewery.input_item} →{" "}
 											{outputDef?.name ?? brewery.output_item}
 										</span>
 									</div>
-									<p className="brewery-hint">
-										{brewery.input_count} item
-										{brewery.input_count === 1 ? "" : "s"} at 30 seconds each.
-										Add more of the same crop or take the stack back.
-									</p>
 									<div className="brewery-actions">
 										<button
 											type="button"
@@ -181,19 +165,6 @@ export function BreweryWindow({
 											Take back crops
 										</button>
 									</div>
-									{brewery.input_item && addCount > 0 && (
-										<div className="brewery-actions">
-											<button
-												type="button"
-												className="brewery-secondary"
-												data-testid="brewery-add"
-												disabled={busy}
-												onClick={() => onInsert(brewery.input_item as string, addCount)}
-											>
-												Load {addCount} more
-											</button>
-										</div>
-									)}
 								</section>
 							)}
 
@@ -205,19 +176,18 @@ export function BreweryWindow({
 										{BREW_CROP_ORDER.map((crop) => {
 											const recipe = BREW_RECIPES[crop];
 											const count = barn[crop] ?? 0;
-											const enough = count >= 1;
-											const disabled = busy || !enough;
+											const allowed = Boolean(recipe);
+											const enough = count >= BREW_BATCH_SIZE;
+											const disabled = busy || (allowed && !enough);
 											const output = recipe ? defOf(recipe) : null;
 											return (
 												<button
 													key={crop}
 													type="button"
-													className="brewery-crop"
+													className={`brewery-crop${allowed ? "" : " brewery-crop-rejected"}`}
 													data-testid={`brewery-crop-${crop}`}
 													disabled={disabled}
-													onClick={(event) =>
-														onInsert(crop, brewClickCount(event.shiftKey))
-													}
+													onClick={() => onInsert(crop)}
 												>
 													<img
 														src={`/assets/crops/${CROPS[crop].harvested}`}
@@ -231,16 +201,16 @@ export function BreweryWindow({
 														Barn: {count}
 													</span>
 													<span className="brewery-crop-note">
-														{enough ? `1 → ${output?.name}` : "Need 1"}
+														{allowed
+															? enough
+																? `10 → ${output?.name}`
+																: "Need 10"
+															: "Not accepted"}
 													</span>
 												</button>
 											);
 										})}
 									</div>
-									<p className="brewery-hint">
-										Clicking loads one crop; hold Shift to load ten. Every bar
-										has a 2% chance to add a Luck Potion.
-									</p>
 								</section>
 							)}
 
@@ -261,7 +231,7 @@ export function BreweryWindow({
 
 				<footer className="market-footer">
 					<span className="market-keyhint">[ESC] Close</span>
-					<span className="market-keyhint">30 seconds per item</span>
+					<span className="market-keyhint">One hour per batch</span>
 				</footer>
 			</div>
 		</div>

@@ -2,6 +2,7 @@ import type { TerrainKey } from "./mapData";
 import type { RenderedProp } from "./sceneRendering";
 
 export type MarketplacePropKey =
+	| "butcher"
 	| "seed-shop"
 	| "produce-stall"
 	| "game-hall"
@@ -41,8 +42,7 @@ export const MARKETPLACE_COLUMNS =
 	MARKETPLACE_MAX_COLUMN - MARKETPLACE_MIN_COLUMN + 1;
 export const MARKETPLACE_MIN_ROW = -8;
 export const MARKETPLACE_MAX_ROW = 11;
-export const MARKETPLACE_ROWS =
-	MARKETPLACE_MAX_ROW - MARKETPLACE_MIN_ROW + 1;
+export const MARKETPLACE_ROWS = MARKETPLACE_MAX_ROW - MARKETPLACE_MIN_ROW + 1;
 /** Right edge and top edge of the walkable marketplace, in world pixels. */
 export const MARKETPLACE_WIDTH = (MARKETPLACE_MAX_COLUMN + 1) * 64;
 export const MARKETPLACE_HEIGHT = (MARKETPLACE_MAX_ROW + 1) * 64;
@@ -75,7 +75,10 @@ export function marketplaceTerrainAt(column: number, row: number): TerrainKey {
 	return "grass";
 }
 
+export const BUTCHER_ENTRANCE = { x: 1660, y: 595 };
+
 export const marketplaceProps: RenderedProp<MarketplacePropKey>[] = [
+	{ asset: "butcher", x: 1620, y: 560, width: 205 },
 	{ asset: "seed-shop", x: 190, y: 300, width: 220 },
 	{ asset: "produce-stall", x: 575, y: 300, width: 245 },
 	{ asset: "game-hall", x: 960, y: 300, width: 220 },

@@ -1,7 +1,6 @@
-import { useGameStore } from "../store";
-import { BARN_SLOTS, barnEntries, EMPTY_STORAGE } from "./barnStorage";
+import { BARN_SLOTS } from "./barnStorage";
 import type { BarnDragPayload } from "./dragTypes";
-import { GRID_SIZE, HOTBAR_SIZE } from "./inventoryStore";
+import { GRID_SIZE, HOTBAR_SIZE, type SlotRef } from "./inventoryStore";
 import { InventorySlot } from "./InventorySlot";
 import type { ItemId } from "./items";
 import { StorageSlot } from "./StorageSlot";
@@ -19,16 +18,15 @@ interface Props {
  * self-contained.
  */
 export function BarnWindow({ owner, onClose }: Props) {
-	const storage = useGameStore((s) => s.activeFarm?.storage ?? EMPTY_STORAGE);
-	const { message, depositFrom, withdraw } = useBarnStorage(owner);
-	const entries = barnEntries(storage);
+	const { message, slots, depositFrom, withdraw, moveBarnSlot } =
+		useBarnStorage(owner);
 
 	function onBackdropClick(e: React.MouseEvent) {
 		if (e.target === e.currentTarget) onClose();
 	}
 
-	function onReceiveBarn(payload: BarnDragPayload) {
-		withdraw(payload.item as ItemId);
+	function onReceiveBarn(payload: BarnDragPayload, target: SlotRef) {
+		withdraw(payload.item as ItemId, target);
 	}
 
 	return (
@@ -66,10 +64,11 @@ export function BarnWindow({ owner, onClose }: Props) {
 									// biome-ignore lint/suspicious/noArrayIndexKey: slot position is the stable, meaningful key
 									key={`barn-${i}`}
 									index={i}
-									itemId={entries[i]?.itemId ?? null}
-									count={entries[i]?.count ?? 0}
+									itemId={slots[i]?.itemId ?? null}
+									count={slots[i]?.count ?? 0}
 									onWithdraw={withdraw}
 									onDeposit={depositFrom}
+									onMoveSlot={moveBarnSlot}
 								/>
 							))}
 						</section>
@@ -112,7 +111,8 @@ export function BarnWindow({ owner, onClose }: Props) {
 				</div>
 				<p className="inv-hint barn-hint">
 					Shift+click a stack to move it between the barn and your inventory ·
-					drag stacks between panels · click storage to take it back
+					Shift+E stores the selected hotbar stack · drag stacks between panels
+					· click storage to take it back
 				</p>
 				{message && (
 					<p className="barn-message" data-testid="barn-message">

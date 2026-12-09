@@ -1,13 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
 	BREW_RECIPES,
-	brewClickCount,
 	formatBrewCountdown,
 	withinBreweryReach,
 } from "./breweryData";
 
 describe("brewery data", () => {
-	it("maps every crop to its finished drink or potion", () => {
+	it("maps standard crops to drinks and rare crops to potions", () => {
 		expect(BREW_RECIPES).toEqual({
 			wheat: "beer",
 			tomato: "tomato_juice",
@@ -18,15 +17,10 @@ describe("brewery data", () => {
 		});
 	});
 
-	it("formats the 30-second cycle countdown", () => {
-		expect(formatBrewCountdown(30_000)).toBe("00:30");
+	it("formats the one-hour countdown", () => {
+		expect(formatBrewCountdown(3_600_000)).toBe("1:00:00");
 		expect(formatBrewCountdown(59_000)).toBe("00:59");
 		expect(formatBrewCountdown(0)).toBe("00:00");
-	});
-
-	it("loads one crop per click and ten with Shift", () => {
-		expect(brewClickCount(false)).toBe(1);
-		expect(brewClickCount(true)).toBe(10);
 	});
 
 	it("only opens the brewery from nearby", () => {

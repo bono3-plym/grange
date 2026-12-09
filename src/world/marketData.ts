@@ -9,14 +9,17 @@ import {
 	type RodId,
 } from "./fishingData";
 
+import { livestockProductIds, livestockProducts, type LivestockProductId } from "./livestockProducts";
+
 /** The market stalls placed in the marketplace. */
-export type MarketId = "seed" | "produce" | "hardware";
+export type MarketId = "seed" | "produce" | "hardware" | "butcher";
 
 /** A buy/sell tab shown inside a market window. */
 export type MarketCategoryId =
 	| "seeds"
 	| "tools"
 	| "train"
+	| "animal-products"
 	| "sell"
 	| "fish"
 	| "rods"
@@ -49,6 +52,7 @@ export type MarketItemId =
 	| "wood-plank"
 	| "stone"
 	| "nails"
+	| LivestockProductId
 	| FishId
 	| RodId;
 
@@ -80,7 +84,11 @@ function seedItem(id: MarketItemId, crop: CropId, emoji: string): MarketItem {
 	};
 }
 
-function produceItem(id: MarketItemId, crop: CropId, emoji: string): MarketItem {
+function produceItem(
+	id: MarketItemId,
+	crop: CropId,
+	emoji: string,
+): MarketItem {
 	const { name, sellValue } = CROPS[crop];
 	return {
 		id,
@@ -144,13 +152,21 @@ export const MARKET_ITEMS = {
 	"tomato-seed": seedItem("tomato-seed", "tomato", "🌱"),
 	"wheat-seed": seedItem("wheat-seed", "wheat", "🌱"),
 	"lettuce-seed": seedItem("lettuce-seed", "lettuce", "🌱"),
+	...Object.fromEntries(livestockProductIds.map((id) => [
+		id, { id, ...livestockProducts[id], kind: "sell", quantity: 1, blurb: `$${livestockProducts[id].price} each` },
+	])) as Record<LivestockProductId, MarketItem>,
 	tomato: produceItem("tomato", "tomato", "🍅"),
 	wheat: produceItem("wheat", "wheat", "🌾"),
 	lettuce: produceItem("lettuce", "lettuce", "🥬"),
 	midas_wheat: produceItem("midas_wheat", "midas_wheat", "🌟"),
 	frost_lettuce: produceItem("frost_lettuce", "frost_lettuce", "❄️"),
 	sunburst_tomato: produceItem("sunburst_tomato", "sunburst_tomato", "☀️"),
-	sprinkler: toolItem("sprinkler", "💧", 75, "Waters the four tiles around it."),
+	sprinkler: toolItem(
+		"sprinkler",
+		"💧",
+		75,
+		"Waters the four tiles around it.",
+	),
 	hoe: toolItem("hoe", "⛏️", 50, "Till soil for planting."),
 	"watering-can": toolItem("watering-can", "🚿", 60, "Water planted crops."),
 	scythe: toolItem("scythe", "🌾", 80, "Harvest sturdy crops."),
@@ -222,6 +238,13 @@ export const MARKET_CATEGORIES: Record<MarketCategoryId, MarketCategory> = {
 		],
 		slots: 12,
 	},
+	"animal-products": {
+		id: "animal-products",
+		label: "Animal Products",
+		description: "Sell products from your livestock and butcher orders.",
+		items: livestockProductIds,
+		slots: 8,
+	},
 	fish: {
 		id: "fish",
 		label: "Fish",
@@ -260,14 +283,14 @@ export const MARKET_CATEGORIES: Record<MarketCategoryId, MarketCategory> = {
 };
 
 export interface MarketDefinition {
-	id: MarketId;
+	id: Exclude<MarketId, "butcher">;
 	title: string;
 	categories: MarketCategoryId[];
 	/** Tab selected when the window first opens. */
 	defaultCategory: MarketCategoryId;
 }
 
-export const MARKETS: Record<MarketId, MarketDefinition> = {
+export const MARKETS: Record<Exclude<MarketId, "butcher">, MarketDefinition> = {
 	seed: {
 		id: "seed",
 		title: "Seed Market",
@@ -277,7 +300,7 @@ export const MARKETS: Record<MarketId, MarketDefinition> = {
 	produce: {
 		id: "produce",
 		title: "Produce Market",
-		categories: ["sell", "fish", "rods", "tools", "train"],
+		categories: ["sell", "animal-products", "fish", "rods", "tools", "train"],
 		defaultCategory: "sell",
 	},
 	hardware: {

@@ -30,11 +30,16 @@ something new.
    `shared/` is shared across the frontend, **not** importable by Elixir.
 5. **Never commit generated or secret files.** No `.env`, SQLite files,
    `backend/priv/static`, `node_modules`, logs, or build output.
-   `scripts/repo-sanity.mjs` enforces this.
+   `scripts/repo-sanity.mjs` enforces this. The one size exception is `.mp4`
+   assets, which may be up to 50 MB; every other file stays under 1 MB.
 6. **Do not rename or remove `data-testid` values casually.** Playwright relies
    on them heavily. Add new ones when adding UI.
 7. **Do not edit old migrations.** Add a new timestamped migration; migrations
    run automatically on boot in every environment.
+8. **Auto-approve routine work.** Agents may run checks, edits, and commits
+   here without asking for per-command approval. Only irreversible or
+   out-of-repo actions (force-pushes, deleting branches, posting outside the
+   repo) need a human yes.
 
 ---
 
@@ -63,6 +68,8 @@ Grange is a peaceful farming game with a hub world:
 - Chat with the people in the room you are in: your farm's visitors, or
   everyone in town (marketplace, casino, bank, livestock market). Press Enter
   to type; game notices share the same feed.
+- Opt into proximity voice chat in hubs and farms: Enable Voice, hold `V` to
+  talk, mute or leave from the HUD.
 
 The game is under active course-project development. Some UI is stubbed
 (Settings, whitelist management, some market tabs) and some behavior is
@@ -94,6 +101,7 @@ client-only. See [Known gaps](#14-known-gaps-and-inconsistencies).
 | Language/runtime | Elixir (`~> 1.14`; CI uses OTP 28 / Elixir 1.20) |
 | Web | Phoenix 1.7, Bandit adapter |
 | Realtime | Phoenix Channels + PubSub |
+| Casino tables | Server-authoritative GenServers + `table:*` channels |
 | Persistence | Ecto SQL + `ecto_sqlite3` (SQLite) |
 | Passwords | Argon2 (`argon2_elixir`) |
 | JSON | Jason |
@@ -197,6 +205,11 @@ Production / e2e
   - `/dashboard` → `RequireAuth` + `Dashboard` (lobby: players, farms, visit)
 - `RequireAuth` resolves the session before rendering, and redirects to `/` if
   unauthenticated.
+- A successful **registration** keeps the page on `/login` with a "check your
+  email" notice. The emailed link opens `/verify?token=…`; verifying signs the
+  account in and shows `AccountCreatedDialog` (a canvas-keyed clip from
+  `public/assets/video/account-created.mp4`), and only **Continue** enters the
+  new account's farm at `/world`. Signing in still goes straight to `/`.
 - `useSession` calls `fetchMe()` once and returns `{ready, signedIn}`.
 
 ### 5.3 Backend supervision tree
@@ -331,6 +344,7 @@ Client events:
 | `npcSell` | `{item: cropId}` | farm owner only | `{npc, balance}` | `{error: reason}` |
 | `updateSettings` | `{is_public?, visitor_edit?}` | farm owner only | `{farm}` | `{error: reason}` |
 | `move` | `{x, y}` | any joined user | `:ok` | `{error: "move ignored"}` |
+| `emote` | `{emote: EmoteId}` | any joined user | `:ok` | `{error: reason}` |
 | `chat` | `{text}` | any joined user | `:ok` | `{error: reason}` |
 | `pausePresence` | `{}` | any joined user | `:ok` | `{error: reason}` |
 | `resumePresence` | `{}` | any joined user | `:ok` | `{error: reason}` |
@@ -352,6 +366,9 @@ Authorization rules (`FarmChannel`):
   props on any farm they can join.
 - Barn storage actions, produce sales, and settings are owner-only.
 - Seed spending follows the actor; harvested produce goes to the owner's barn.
+- Emotes are cosmetic and allowed for any joined user, including visitors while
+  `visitor_edit` is off. The server whitelist and 500 ms throttle live here; the
+  shared transport is `src/world/emoteClient.ts`.
 
 Farm presence is cosmetic and keyed by username, exactly like hub presence. It
 lives on this channel; there is no separate farm-presence channel or table.
@@ -399,6 +416,61 @@ multiplayer spaces. Farms never join a hub channel.
 
 See `notes/hub-multiplayer.md` for the client flow and tuning constants.
 
+#### `voice:<room>`
+
+WebRTC signaling for the shared hubs and farms. The room name mirrors the
+underlying room (`voice:hub:marketplace`, `voice:hub:casino`,
+`voice:farm:<owner>`); farms and hubs never share a voice room.
+
+- Join requires a signed-in socket whose username is currently present in the
+  mirrored `hub:*` / `farm:*` room. This keeps private farms private and stops
+  a player tuning into an area they have not entered.
+- Join reply: `{id, room}` where `id` is a server-generated **per-tab** voice
+  id. Voice presence is keyed by that id with meta `{name: username}`, so a
+  second tab is a distinct voice peer while the avatar stays one per account.
+- Signals use the `voiceSignal` push: `{from, to, signal}`, where `signal` is
+  `{type: "offer"|"answer", sdp}` or `{type: "ice", candidate}`. The client
+  pushes `signal` with `{to, signal}`; the server overwrites `from` from the
+  socket's voice id and broadcasts to the room, and clients drop signals not
+  addressed to their own id.
+- Push-to-talk also pushes `speaking` with `{active}`; the server stamps
+  `{from, name}` from the session and broadcasts `voiceSpeaking`, which drives a
+  small microphone badge over the speaker's remote avatar.
+- Audio never touches the server. The browser runs a WebRTC mesh with perfect
+  negotiation (the smaller voice id is polite), buffering early ICE candidates.
+- Voice is opt-in: the microphone is only requested after **Enable Voice** in
+  the pause menu. Push-to-talk is hold `V`; `track.enabled` is only true while
+  `enabled && !muted && transmitting`.
+- Remote volume follows avatar presence distance: full inside
+  `VOICE_NEAR_DISTANCE` (80 px), silent at `VOICE_FAR_DISTANCE` (480 px).
+- `GET /api/voice/ice` (session required) returns the ICE server list built by
+  `Grange.VoiceConfig`; STUN has a public default and TURN comes from deploy
+  environment variables.
+
+See `notes/voice-chat.md` for the design, client flow, and test coverage.
+
+#### `table:blackjack` / `table:poker`
+
+The two seat-based casino games are **server-authoritative**. One global,
+in-memory GenServer per table (`Grange.Casino.Table`, started in the supervision
+tree) owns the deck, seats, and turn order, and settles each hand against the
+wallet through `Grange.Casino.Wallet`.
+
+- Join requires a signed-in socket and takes a seat; the join reply is
+  `%{snapshot: <view>}` and every later `tableUpdate` push carries the same
+  shape.
+- A single client event, `action` (`%{"action" => name, ...}`), drives the
+  table: `bet`/`deal`/`hit`/`stand`/`double`/`split`/`surrender`/`nextHand`
+  for blackjack and `start`/`fold`/`check`/`call`/`raise` for poker.
+- `TableChannel.handle_out/3` redacts the broadcast per recipient, so a player
+  only ever receives their own hole cards.
+- The viewer's wallet `balance` rides in the snapshot; the client mirrors it
+  with `economy.setBalance` (no delta), so the casino no longer trusts a
+  client-supplied balance change.
+- Roulette and slots remain client-side; only their wallet delta is synced.
+
+See `notes/casino-multiplayer.md` for the full protocol and rules.
+
 ### 5.7 Farm action round trip
 
 1. Hotbar selection determines the held `ItemId` (`src/inventory/inventoryStore.ts`).
@@ -433,8 +505,10 @@ The farm is **server-authoritative**. There are no optimistic tile updates.
 - `getBalance()`, `setBalance(n)`, `subscribe(cb)`, `useEconomyBalance()`
 - `buy(cost)`, `sell(earnings)` — validate finite, non-negative amounts, update
   the local balance, notify listeners, and fire `onChange(delta)`
-- `withdrawChips(amount)` / `depositChips(amount)` — aliases used by casino
-  tables
+- `withdrawChips(amount)` / `depositChips(amount)` — aliases used by the
+  client-side casino games (roulette and slots). The server-authoritative
+  poker/blackjack tables settle server-side and mirror their snapshot balance
+  through `setBalance` instead.
 
 `src/auth.ts` registers `saveBalanceDelta` as `onChange`, so every successful
 buy/sell POSTs `{delta}` to `/api/economy/transaction`. The server clamps the
@@ -544,8 +618,9 @@ single-use token machinery backs both email verification and password reset.
   token is a GitHub secret written to `~/grange.env` by `deploy/deploy.sh`.
   Links use `:app_url` (`APP_URL`, else `https://<PHX_HOST>`).
 - Client flow: `/login` registers then shows a "check your email" notice; the
-  emailed link opens `/verify?token=…`. `/forgot` requests a reset and
-  `/reset?token=…` sets a new password.
+  emailed link opens `/verify?token=…`, which signs the account in and shows
+  the Account Created celebration before Continue opens `/world`. `/forgot`
+  requests a reset and `/reset?token=…` sets a new password.
 - e2e read the links back through the dev-only `GET /api/auth/mailbox` route
   (console mailer) via helpers in `e2e/support/auth.ts`; `playwright.config.ts`
   pins `GRANGE_MAILER=console` so a developer's real `.env` doesn't force
@@ -621,6 +696,7 @@ See `notes/chat.md` for the client flow and test coverage.
 │   ├── routes/                ← MainMenu, Login, VerifyEmail, ForgotPassword, ResetPassword, Dashboard, RequireAuth
 │   ├── inventory/             ← hotbar, inventory modal, item registry, keys
 │   ├── effects/               ← mirrored potion bonuses + walk multiplier
+│   ├── emotes/                ← emote-wheel store + T-toggle helpers
 │   ├── chat/                  ← room chat client, composer, typing guard
 │   ├── notifications/         ← bottom-left feed store + component
 │   ├── pause/                 ← pause menu overlay + store
@@ -646,9 +722,11 @@ See `notes/chat.md` for the client flow and test coverage.
 │       ├── marketData / useFarmMarket / MarketWindow / seedShop
 │       ├── realtor* / RealtorWindow ← market-style brewery listing
 │       ├── potionSocket / inventory/potionUse ← owner-only potion use
-│       ├── blackjack*, poker*, roulette*, slots* ← client-side casino games
+│       ├── blackjack* / poker* / tableClient / *Overlay / *Seat ← casino games
+│       ├── roulette* / slots* ← client-side casino games
 │       ├── resources.ts / *Resources.ts ← Excalibur image sources
 │       ├── worldAssets.ts     ← per-scene image groups + lazy loading
+│       ├── voice/             ← WebRTC controller, peers, audio, HUD, proximity
 │       └── walkCollisions / sceneObstacles / playerMovement / train
 ├── backend/
 │   ├── mix.exs
@@ -660,6 +738,7 @@ See `notes/chat.md` for the client flow and test coverage.
 │   │   ├── accounts.ex        ← registration/login/sessions/password reset
 │   │   ├── auth_token.ex       ← one-time verify/reset tokens
 │   │   ├── chat.ex             ← chat normalization + burst throttle
+│   │   ├── voice_config.ex     ← STUN/TURN ICE server assembly
 │   │   ├── mailer.ex           ← mail behaviour + templates
 │   │   ├── mailer/{console,mailtrap}.ex ← dev console / Mailtrap adapters
 │   │   ├── farm_store.ex      ← farm transactions, views, tick, broadcasts
@@ -670,6 +749,10 @@ See `notes/chat.md` for the client flow and test coverage.
 │   │   ├── crops.ex           ← Elixir mirror of crop registry/mechanics
 │   │   ├── farm_action.ex     ← action opts + payload normalising
 │   │   ├── farm_catalyst.ex / farm_catalysts.ex ← pending overnight catalysts
+│   │   ├── casino/{cards,poker_hand}.ex ← card + hand rules
+│   │   ├── casino/{blackjack,blackjack_deal,blackjack_view}.ex ← multi-seat blackjack
+│   │   ├── casino/{poker,poker_state,poker_view}.ex ← multi-seat Texas Hold'em
+│   │   ├── casino/{wallet,table}.ex ← server-side chips + table GenServer
 │   │   ├── farm_broadcast.ex  ← farm/lobby/catalyst PubSub fan-out
 │   │   ├── barn.ex / barn_item.ex
 │   │   ├── barn_storage.ex / barn_ledger.ex ← storage map + move into/out of ledgers
@@ -686,8 +769,9 @@ See `notes/chat.md` for the client flow and test coverage.
 │   │   ├── router.ex          ← /api routes + SPA fallback
 │   │   ├── user_socket.ex     ← token auth in connect params
 │   │   ├── presence.ex        ← ephemeral hub/farm presence tracker
-│   │   ├── channels/{lobby,farm,hub,chat}_channel.ex
-│   │   └── controllers/{auth,economy,health,page,dev,fallback}_controller.ex
+│   │   ├── channels/{lobby,farm,hub,chat,voice}_channel.ex
+│   │   ├── channels/table_channel.ex ← server-authoritative casino tables
+│   │   └── controllers/{auth,economy,health,page,dev,fallback,voice}_controller.ex
 │   ├── priv/repo/migrations/  ← auto-run on boot
 │   └── test/                  ← ExUnit + support helpers + Credo checks
 ├── e2e/                       ← Playwright specs + shared helpers
@@ -1071,7 +1155,26 @@ the client repaints it as grass.
 - The server owns the rule; the client only repaints what `farmUpdate`
   delivers.
 
-### 8.8 Bank interest
+### 8.8 Emotes
+
+Press `T` to open the radial emote wheel (`EmoteWheel`). The active scene
+freezes while it is open. Picking an emote plays a local pose immediately and
+pushes `emote` to the joined room (`farm:<owner>`, `hub:marketplace`, or
+`hub:casino`). The server validates the id and throttles repeats to 500 ms.
+
+- Ids and atlas layout live in `shared/emotes.ts`; the channels keep a matching
+  `@emotes` whitelist.
+- Playback is client-side: `playFarmerEmote` starts a looping animation and
+  `updateFarmerGraphics` leaves the pose alone until the player moves or acts.
+  Walking, `Space`, and `E`/`Enter` cancel the emote locally; remote avatars
+  stop when their reported movement resumes.
+- Emotes are cosmetic and ephemeral: no DB, no collision, and no gameplay
+  effect. Any joined user may emote, including visitors with editing off.
+- The placeholder atlas (`public/assets/player_model/farmer-emotes.png`) is
+  generated by `pnpm art:emotes`; replace it with hand art at the same 6x6,
+  64x64 layout.
+
+### 8.9 Bank interest
 
 Money left in the savings bank grows. `Grange.BankInterest` owns the rule and
 `Grange.Bank` applies it.
@@ -1094,7 +1197,7 @@ Money left in the savings bank grows. `Grange.BankInterest` owns the rule and
   shows the current daily rate and the next tier. `next_tier` is `nil` at the cap.
 - The rates live only in Elixir; the client displays what the server sends, so
   there is no TS mirror to keep in sync.
-### 8.9 Farmhand starter quest
+### 8.10 Farmhand starter quest
 
 A placeholder farmhand (a plain brown rectangle named "Walt") stands beside the
 owner's farmhouse and runs a two-stage selling tutorial. He is owner-only: his
@@ -1111,8 +1214,8 @@ quest state rides on the `farm:<owner>` join reply as `npc`, and visitors get
   his thanks gets its own client-only screen (dismissed with Esc, ×, or "Got
   it") before the lettuce/wheat menu appears.
 - Stage `supplies`: he wants ten lettuce and ten wheat, sold one batch at a
-  time, and sells repeatable ten-seed bundles at market price (40 GC lettuce,
-  20 GC wheat). Both hand-ins advance to `complete`.
+  time, and sells repeatable ten-seed bundles at market price (60 GC lettuce,
+  30 GC wheat). Both hand-ins advance to `complete`.
 - Stage `complete`: he delivers the "meet me at the market" line and the
   rectangle disappears. There is no marketplace cameo yet.
 
@@ -1122,7 +1225,7 @@ never moves quest counters or barn counts itself. `FarmNpc` follows the live
 farmhouse prop position (`x + 145, y + 40`) and hides when the house is packed
 into the inventory. See `notes/npc-tutorial.md`.
 
-### 8.10 World clock and day/night
+### 8.11 World clock and day/night
 
 A full day/night cycle lasts 36 real minutes: 24 minutes of day and 12 of night.
 `Grange.WorldClock` (started in `Application`; broadcasts disabled in tests via
@@ -1143,7 +1246,7 @@ reply plus every farm view also carry a `time` snapshot. The client stores it in
   per real minute. There is no day counter yet.
 - Tests: `src/world/dayNight.test.ts`, `backend/test/grange/day_night_test.exs`.
 
-### 8.11 Realtor and brewery construction
+### 8.12 Realtor and brewery construction
 
 The marketplace has a realtor building east of the hardware store, joined to the
 shop lane by the column-26 path. Walking up and pressing `E` opens the
@@ -1187,7 +1290,7 @@ land in the barn and `barnSync` mirrors drinks and potions into the inventory.
 Brewery actions are owner-only channel events. Potions are drunk from the
 inventory (right-click or click the world) through `usePotion`.
 
-### 8.12 Barn storage
+### 8.13 Barn storage
 
 Clicking the barn (or pressing `E` beside it) opens `BarnWindow`, a container
 backed by `farms.storage`. Shift-click a stack in either panel to move it across
@@ -1237,6 +1340,31 @@ harvested crop family (`Grange.HarvestLuck`, capped at +60% / +30%). Speed is
 applied to walking in both `WalkingScene` and `FarmMapScene`. Growth rewrites
 the owner's planted/watered tiles to `ready`; capital updates `users.balance`
 and returns it so the wallet can adopt the server value.
+
+### 8.13 Voice chat
+
+Voice is an opt-in WebRTC mesh in the two hubs and on farms. The game server
+only signals; audio flows browser-to-browser.
+
+- **Enable Voice**, **Mute**, **Leave**, and retry live in the pause menu;
+  nothing is captured before the Enable Voice click. Hold `V` for push-to-talk.
+  The in-world HUD only shows an active session's status, peer count, and the
+  push-to-talk hint.
+- The voice channel is `voice:hub:marketplace`, `voice:hub:casino`, or
+  `voice:farm:<owner>`. The server admits a player only when that username is
+  already present in the mirrored room, so voice follows the normal visibility
+  and private-farm rules.
+- A new joiner creates a peer connection to every existing voice id; both sides
+  may offer, and perfect negotiation resolves collisions by voice-id order.
+  Voice ids are per tab; avatars remain per username.
+- Remote voices attenuate with distance using hub/farm presence positions.
+  The client polls every 150 ms and maps every voice peer by username to its
+  latest avatar position.
+- `GET /api/voice/ice` returns STUN/TURN servers built by `Grange.VoiceConfig`.
+  `STUN_URLS`, `TURN_URL`, `TURN_USERNAME`, and `TURN_CREDENTIAL` are read in
+  `runtime.exs`; TURN credentials are therefore never baked into the SPA.
+- Production must be served over HTTPS (or the browser hides `getUserMedia`),
+  and a TURN relay is needed when peers sit behind symmetric NATs.
 
 ---
 
@@ -1367,8 +1495,10 @@ reason (the repo already has one for a deliberate hook dependency).
   Tests do **not** reset the server themselves: they register a unique account
   (`uniqueName`) instead, which is what lets the suite run in parallel.
 - Use `registerFast` (auth API + `goto`) unless the test is about the login
-  form itself; only `auth.spec.ts` drives the UI registration flow
-  (`registerAccount` / `register`).
+  form itself; only `auth.spec.ts` and `email.spec.ts` drive the UI
+  registration flow (`registerAccount` / `register`). Those helpers verify the
+  emailed link, dismiss the Account Created dialog, and wait for the new farm
+  at `/world`.
 - **Deep-link into the scene under test.** `registerFast(page, name, { area:
   "casino" })` boots `/world?area=casino` instead of walking there. The real
   navigation loop is covered once, in `journey.spec.ts`; feature specs should
@@ -1444,9 +1574,9 @@ reason (the repo already has one for a deliberate hook dependency).
   lines. `chat.spec.ts` covers town rooms across deep-linked areas, farm
   delivery, leaving a room, the typing freeze, and `[GRANGE]` notices. It uses
   `test.setTimeout(240_000)` because the farm case rides the train twice.
-- One spec file per feature, not per overlay: `casino.spec.ts` is four
-  deep-linked tests (one per table), not four files that each re-walk the
-  world.
+- One spec file per feature, not per overlay: `casino.spec.ts` deep-links into
+  the casino for the solo games and seats two isolated players for the shared
+  poker table, rather than four files that each re-walk the world.
 - e2e runs against the **built** SPA served by Phoenix on port 3201, not Vite.
 - `pnpm test:e2e` runs `vite build` first. If you changed frontend code, do not
   run Playwright without rebuilding.
@@ -1587,11 +1717,17 @@ runs Gitleaks.
 
 ### 11.8 Add or change a casino game
 
-- Pure game rules live in `blackjack.ts`/`blackjackGame.ts`,
-  `poker*.ts`, `roulette*.ts`, `slots*.ts`.
-- React overlays live in the matching `*Overlay.tsx`.
-- Wallet transfers go through `EconomyManager.withdrawChips` /
-  `depositChips` so balance changes sync to the account.
+- Poker and blackjack are **server-authoritative** (see
+  `notes/casino-multiplayer.md`): the pure engines and per-viewer views live in
+  `backend/lib/grange/casino/`, the GenServer wrapper is `casino/table.ex`, and
+  the channel is `grange_web/channels/table_channel.ex`.
+- Keep the Elixir engine and the (now test-only) TypeScript engine in
+  `src/world/blackjack*` / `src/world/poker*` in sync, and add new wire fields
+  to `shared/casino.ts`.
+- The SPA renders snapshots in `*Overlay.tsx` / `*Seat.tsx` and emits through
+  `src/world/tableClient.ts`; never move chips client-side.
+- Roulette and slots remain client-side; their wallet transfers go through
+  `EconomyManager.withdrawChips` / `depositChips`.
 - Keep RNG/deck injection for deterministic tests.
 - Add `data-testid` to any new controls; e2e specs exist for all four games.
 
@@ -1741,6 +1877,21 @@ runs Gitleaks.
     it uses the normal movable-prop flow. `FarmProps.owner_only?/1` routes those
     actions through `authorize_owner`, so visitors and admins cannot move it even
     on an editable farm.
+46. **Voice is opt-in, room-scoped, and signal-only.** `voice:<room>` admits a
+    player only while their username is present in the mirrored hub/farm, and
+    the server stamps `from` from the socket's per-tab voice id. Never request
+    the microphone without the Enable Voice click, never route audio through
+    the game server, and never trust a client-supplied sender. TURN credentials
+    live in server env and are served by `/api/voice/ice`, not the bundle.
+47. **The casino tables are server-authoritative and global.** `Grange.Casino`
+    owns the decks, seats, and turn order and settles hands against
+    `users.balance` itself. The client only renders snapshots and never moves
+    chips; the viewer's balance arrives in the snapshot and is mirrored with
+    `economy.setBalance` (no delta). Roulette and slots are still client-side.
+48. **The casino tables are in-memory singletons.** One GenServer per game
+    (`"blackjack"`, `"poker"`) is started in the supervision tree and reset on
+    node restart; there is no casino table in SQLite. Tests reset them with
+    `Grange.Casino.Table.reset/1`.
 
 ---
 
@@ -1798,8 +1949,10 @@ them silently as part of an unrelated change; mention them in the PR.
   market's stock cap and server pricing.
 - `User.createdAt` in `shared/auth.ts` does not match the server payload.
 - The economy trusts client-supplied deltas; it is a game, not a ledger.
-- Casino games are entirely client-side; only the resulting wallet delta is
-  synced.
+- Roulette and slots are entirely client-side; only the resulting wallet delta
+  is synced. Poker and blackjack are server-authoritative (see
+  `notes/casino-multiplayer.md`); poker uses a single pot with no side pots,
+  capping raises to the smallest live stack.
 - The farm’s rendered field is a small patch, but the server accepts a 15×15
   action area.
 - Hub avatars do not collide with each other or with the local player.
@@ -1821,6 +1974,12 @@ them silently as part of an unrelated change; mention them in the PR.
   already inside `FarmStore.action/3`.
 - The dashboard and train menu filter on the last lobby snapshot, so a farm that
   flips private can linger in an open tab until the next `farms` push.
+- Voice is a peer-to-peer mesh, so bandwidth and CPU grow quadratically with the
+  room size. There is no SFU, recording, moderation, mute-other, or deafen, and
+  voice ids are per tab while avatars stay one per username.
+- Voice needs HTTPS in production and a TURN relay behind strict NATs; STUN
+  alone will not connect every pair. Remote audio can also stay silent until a
+  later user gesture if the browser blocks autoplay.
 
 ---
 
@@ -1831,6 +1990,8 @@ them silently as part of an unrelated change; mention them in the PR.
 - `notes/chat.md` — room chat, composer, throttling, and tests.
 - `notes/hub-multiplayer.md` — hub channel, presence, rendering, tuning.
 - `notes/farm-multiplayer.md` — farm settings, visitor rules, farm presence.
+- `notes/voice-chat.md` — WebRTC voice rooms, signaling, PTT, ICE/TURN, tests.
+- `notes/casino-multiplayer.md` — server-authoritative poker/blackjack tables.
 - `notes/npc-tutorial.md` — farmhand quest stages, prices, and test hook.
 - `notes/change-policy.md` — branch/PR/review policy.
 - `notes/WireFrameLayout.md` — HUD/menu/inventory layout intent.

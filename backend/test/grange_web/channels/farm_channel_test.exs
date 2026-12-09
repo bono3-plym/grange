@@ -21,6 +21,8 @@ defmodule GrangeWeb.FarmChannelTest do
   end
 
   defp join_farm(username, owner) do
+    full_farm(username)
+
     signed_socket(username)
     |> subscribe_and_join(GrangeWeb.FarmChannel, "farm:#{owner}")
   end
@@ -162,6 +164,7 @@ defmodule GrangeWeb.FarmChannelTest do
 
   test "a non-admin visitor cannot move props" do
     public_farm("Alice")
+    full_farm("Bob")
 
     {:ok, _reply, socket} =
       signed_socket("Bob") |> subscribe_and_join(GrangeWeb.FarmChannel, "farm:Alice")
@@ -188,7 +191,7 @@ defmodule GrangeWeb.FarmChannelTest do
     FarmStore.action("Alice", %{"kind" => "plant", "x" => 1, "y" => 1})
     FarmStore.action("Alice", %{"kind" => "water", "x" => 1, "y" => 1})
     FarmStore.tick(System.system_time(:millisecond) + Farm.grow_ms() + 60_000)
-    FarmStore.action("Alice", %{"kind" => "harvest", "x" => 1, "y" => 1})
+    FarmStore.action("Alice", %{"kind" => "harvest", "x" => 1, "y" => 1, "tool" => "scythe"})
 
     {:ok, _reply, socket} = join_farm("Alice", "Alice")
 
@@ -226,7 +229,7 @@ defmodule GrangeWeb.FarmChannelTest do
     NpcQuest.force("Alice", %{"stage" => "tomatoes"})
 
     ref = push(socket, "npcSell", %{"item" => "tomato"})
-    assert_reply(ref, :ok, %{npc: %{stage: "supplies", tomatoes: 10}, balance: 150})
+    assert_reply(ref, :ok, %{npc: %{stage: "supplies", tomatoes: 10}, balance: 250})
     assert_broadcast("farmUpdate", %{farm: %{barn: %{"tomato" => 0}}})
   end
 
@@ -268,6 +271,7 @@ defmodule GrangeWeb.FarmChannelTest do
 
   test "a visitor cannot touch the barn" do
     public_farm("Alice")
+    full_farm("Bob")
 
     {:ok, _reply, socket} =
       signed_socket("Bob") |> subscribe_and_join(GrangeWeb.FarmChannel, "farm:Alice")
@@ -328,6 +332,29 @@ defmodule GrangeWeb.FarmChannelTest do
 
     assert_reply(push(bob, "resumePresence", %{}), :ok)
     assert Map.has_key?(Presence.list("farm:Alice"), "Bob")
+  end
+
+  test "a read-only visitor can emote and it broadcasts" do
+    public_farm("Alice")
+    {:ok, _reply, _alice} = join_farm("Alice", "Alice")
+    {:ok, _reply, bob} = join_farm("Bob", "Alice")
+
+    ref = push(bob, "emote", %{"emote" => "wave"})
+    assert_reply(ref, :ok)
+    assert_broadcast("emote", %{name: "Bob", emote: "wave"})
+  end
+
+  test "an emote rejects unknown ids and throttles rapid repeats" do
+    public_farm("Alice")
+    {:ok, _reply, bob} = join_farm("Bob", "Alice")
+
+    ref = push(bob, "emote", %{"emote" => "mystery"})
+    assert_reply(ref, :error, %{error: "unknown emote"})
+
+    assert_reply(push(bob, "emote", %{"emote" => "wave"}), :ok)
+
+    ref = push(bob, "emote", %{"emote" => "cheer"})
+    assert_reply(ref, :error, %{error: "emote ignored"})
   end
 
   test "a signed-out socket cannot join" do
