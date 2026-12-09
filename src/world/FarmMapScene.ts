@@ -54,6 +54,7 @@ import { SprinklerLayer } from "./sprinklerRendering";
 import { SweepFx } from "./sweepFx";
 import { StorylineSign } from "./storylineSign";
 import { findTrainRest, TrainController } from "./train";
+import { farmTrainOptions } from "./trainOptions";
 import type { SceneActivationData, WorldArea } from "./WalkingScene";
 
 export class FarmMapScene extends ex.Scene<SceneActivationData> {
@@ -114,6 +115,7 @@ export class FarmMapScene extends ex.Scene<SceneActivationData> {
 			(p) => this.fishing.setTravelPrompt(p),
 			onAreaChange,
 			onOpenTravel,
+			isOwner,
 			isNightNow,
 		);
 		this.riding = new HorseRiding((prompt) =>
@@ -139,8 +141,9 @@ export class FarmMapScene extends ex.Scene<SceneActivationData> {
 		this.syncFarmLayers(farm);
 		this.tileSync.syncLandLevel(farm);
 
-		// The train is animated separately from the static prop layer.
-		this.train = new TrainController(findTrainRest(props), this);
+		// The train is animated separately from the static prop layer. Its
+		// engine and cargo come from the farm snapshot, so upgrades show here.
+		this.train = new TrainController(findTrainRest(props), this, farmTrainOptions());
 		this.sign = new StorylineSign(this);
 
 		this.player = createFarmPlayer(this);
@@ -245,10 +248,7 @@ export class FarmMapScene extends ex.Scene<SceneActivationData> {
 		}
 
 		this.emotes.cancelOnAction(this.inputManager);
-		moveFarmPlayer(
-			this.player, this.camera, engine, this.riding, this.inputManager.getMovementVector(),
-			step, this.combo.moveSpeed * playerSpeedMultiplier(), farm?.land_level ?? 0, this.hud.landBorderHint, (pos) => this.hud.trackPlayer(pos),
-		);
+		moveFarmPlayer(this.player, this.camera, engine, this.riding, this.inputManager.getMovementVector(), step, this.combo.moveSpeed * playerSpeedMultiplier(), farm?.land_level ?? 0, this.hud.landBorderHint, (pos) => this.hud.trackPlayer(pos));
 
 		this.rider.update();
 
