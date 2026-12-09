@@ -28,7 +28,9 @@ test("hardware store sells stackable building materials", async ({ page }) => {
 	await expect(page.getByTestId("farm-balance")).toContainText("0");
 });
 
-test("realtor lists the brewery with its build requirements", async ({ page }) => {
+test("realtor lists the brewery with its build requirements", async ({
+	page,
+}) => {
 	const name = uniqueName("buyer");
 	await registerFast(page, name, { area: "marketplace" });
 	await walkToRealtor(page);
@@ -80,7 +82,9 @@ test("a player with materials and coin can build the brewery", async ({
 	await expect(page.getByTestId("realtor-require-wood-plank")).toContainText(
 		"20/20",
 	);
-	await expect(page.getByTestId("realtor-require-stone")).toContainText("20/20");
+	await expect(page.getByTestId("realtor-require-stone")).toContainText(
+		"20/20",
+	);
 	await expect(page.getByTestId("realtor-require-nails")).toContainText(
 		"100/100",
 	);
@@ -89,7 +93,6 @@ test("a player with materials and coin can build the brewery", async ({
 	await page.getByTestId("realtor-build").click();
 	await expect(page.getByTestId("realtor-built")).toBeVisible();
 	await expect(page.getByTestId("realtor-message")).toContainText("built");
-	
 
 	// The brewery becomes a carried inventory item, then places on the home farm.
 	await page.getByTestId("realtor-close").click();
@@ -105,17 +108,14 @@ test("a player with materials and coin can build the brewery", async ({
 	await clickWorld(page, 576, 576);
 	await expect(page.locator('[data-item="brewery"]')).toHaveCount(0);
 
-	// The placed brewery opens a screen; rare crops are rejected with a reason.
+	// The placed brewery opens a screen. Wheat brews beer; Midas Wheat brews
+	// a Growth Potion.
 	await page.request.post(`${BASE}/api/dev/npc`, {
-		data: { barn: { wheat: 10 } },
+		data: { barn: { wheat: 1, midas_wheat: 1 } },
 	});
 	await expect(page.getByTestId("travel-prompt")).toContainText("brewery");
 	await useDoor(page);
 	await expect(page.getByTestId("brewery-window")).toBeVisible();
-	await page.getByTestId("brewery-crop-midas_wheat").click();
-	await expect(page.getByTestId("brewery-message")).toContainText(
-		"standard wheat",
-	);
 
 	await page.getByTestId("brewery-crop-wheat").click();
 	await expect(page.getByTestId("brewery-start")).toBeEnabled();
@@ -124,6 +124,36 @@ test("a player with materials and coin can build the brewery", async ({
 		timeout: 15_000,
 	});
 
+	await page.getByTestId("brewery-crop-midas_wheat").click();
+	await page.getByTestId("brewery-start").click();
+	await expect(page.getByTestId("brewery-last-output")).toContainText(
+		"Growth Potion",
+		{ timeout: 15_000 },
+	);
+
+	// Rare crops brew potions too; drink one and apply its account effect.
+	await page.request.post(`${BASE}/api/dev/npc`, {
+		data: { barn: { sunburst_tomato: 1 } },
+	});
+	await page.getByTestId("brewery-crop-sunburst_tomato").click();
+	await page.getByTestId("brewery-start").click();
+	await expect(page.getByTestId("brewery-last-output")).toContainText(
+		"Speed Potion",
+		{ timeout: 15_000 },
+	);
+
 	await page.getByTestId("brewery-close").click();
 	await expect(page.locator('[data-item="beer"]')).toHaveCount(1);
+	await expect(page.locator('[data-item="growth_potion"]')).toHaveCount(1);
+
+	await page.getByTestId("open-inventory").click();
+	const speedPotion = page
+		.getByTestId("inventory-panel")
+		.locator('[data-item="speed_potion"]');
+	await expect(speedPotion).toHaveCount(1);
+	await speedPotion.click({ button: "right" });
+	await expect(page.getByTestId("notification-feed")).toContainText(
+		"Speed Potion",
+	);
+	await expect(speedPotion).toHaveCount(0);
 });

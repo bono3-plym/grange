@@ -55,7 +55,8 @@ export function useBrewery(owner: string | undefined, onClose?: () => void) {
 		breweryBusy: busy,
 		openBrewery,
 		closeBrewery,
-		insertCrop: (item: string) => act({ kind: "insert", item }),
+		insertCrop: (item: string, count?: number) =>
+			act({ kind: "insert", item, count }),
 		removeCrop: () => act({ kind: "remove" }),
 		startBrew: () => act({ kind: "start" }),
 	};

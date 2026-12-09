@@ -1,30 +1,45 @@
 defmodule Grange.Brewing do
   @moduledoc """
-  Brewery batches: insert ten standard crops, start a one-hour timer, and let
-  the farm tick deposit the finished drink in the owner's barn.
+  Brewery batches: load one crop stack, then brew one finished item every 30
+  seconds until the stack is empty.
 
-  Only standard wheat, tomato, and lettuce are fermentable. Input is taken from
-  the barn so the server remains the authority on produce; the finished item is
-  added back to the barn and broadcast with the farm.
+  The brewery accepts standard crops for drinks and rare mutant crops for
+  potions. Input is taken from the barn so the server remains the authority on
+  produce; every finished item goes back to the barn and the farm is broadcast.
+  Every finished item also has a small chance to yield a bonus Luck Potion.
   """
 
   import Ecto.Query
 
   alias Grange.{Barn, Brewery, Crops, Repo}
 
-  @batch_size 10
+  @max_stack 99
+  @luck_bonus_chance 0.02
+
   @recipes %{
     "wheat" => {"beer", "Beer"},
     "tomato" => {"tomato_juice", "Tomato Juice"},
-    "lettuce" => {"lettuce_juice", "Lettuce Juice"}
+    "lettuce" => {"lettuce_juice", "Lettuce Juice"},
+    "midas_wheat" => {"growth_potion", "Growth Potion"},
+    "frost_lettuce" => {"capital_gain_potion", "Capital Gain Potion"},
+    "sunburst_tomato" => {"speed_potion", "Speed Potion"}
   }
-  @allowed_message """
-  The brewery only ferments 10 standard wheat, tomatoes, or lettuce. Rare mutant crops are too delicate for the mash tun.
-  """
 
-  @doc "How long a batch takes; e2e shortens this through `:brew_ms`."
+  @doc "How long one finished item takes; e2e shortens this through `:brew_ms`."
   @spec brew_ms() :: pos_integer()
-  def brew_ms, do: Application.get_env(:grange, :brew_ms, 3_600_000)
+  def brew_ms, do: Application.get_env(:grange, :brew_ms, 30_000)
+
+  @doc "Most crops one stack may hold."
+  @spec max_stack() :: pos_integer()
+  def max_stack, do: @max_stack
+
+  @doc "Chance that each finished item also yields a Luck Potion."
+  @spec luck_bonus_chance() :: float()
+  def luck_bonus_chance, do: @luck_bonus_chance
+
+  @doc "Whether one finished item rolls the bonus Luck Potion."
+  @spec luck_bonus?((-> float())) :: boolean()
+  def luck_bonus?(rng \\ fn -> :rand.uniform() end), do: rng.() < @luck_bonus_chance
 
   @doc "Allowed input crop id -> `{output item, display name}`."
   @spec recipes() :: map()
@@ -44,7 +59,8 @@ defmodule Grange.Brewing do
   def action(owner, action) when is_map(action) do
     case Repo.transaction(fn -> run(owner, action) end) do
       {:ok, result} -> {:ok, result}
-      {:error, reason} -> {:error, reason}
+      {:error, reason} when is_binary(reason) -> {:error, reason}
+      {:error, _reason} -> {:error, "could not update brewery"}
     end
   end
 
@@ -57,20 +73,54 @@ defmodule Grange.Brewing do
       where: b.status == "brewing" and not is_nil(b.ready_at) and b.ready_at <= ^now
     )
     |> Repo.all()
-    |> Enum.flat_map(&finish/1)
+    |> Enum.flat_map(&finish(&1, now))
     |> Enum.uniq()
   end
 
-  defp finish(row) do
-    case Repo.transaction(fn -> finish_row(row) end) do
+  defp finish(row, now) do
+    case Repo.transaction(fn -> finish_row(row, now) end) do
       {:ok, _result} -> [row.owner]
       {:error, _reason} -> []
     end
   end
 
-  defp finish_row(row) do
-    if row.output_item, do: Barn.add(row.owner, row.output_item, 1)
+  defp finish_row(row, now) do
+    started_at = row.started_at || now
+    elapsed = max(0, now - started_at)
 
+    completed =
+      if row.input_count > 0,
+        do: min(row.input_count, max(1, div(elapsed, brew_ms()))),
+        else: 0
+
+    output = row.output_item
+
+    if output && completed > 0 do
+      Barn.add(row.owner, output, completed)
+      lucky = Enum.count(1..completed, fn _ -> luck_bonus?() end)
+      if lucky > 0, do: Barn.add(row.owner, "luck_potion", lucky)
+    end
+
+    remaining = max(0, row.input_count - completed)
+
+    if output && remaining > 0 do
+      next_start = started_at + completed * brew_ms()
+
+      row
+      |> Ecto.Changeset.change(
+        input_count: remaining,
+        started_at: next_start,
+        ready_at: next_start + brew_ms(),
+        last_output: output,
+        last_output_at: now
+      )
+      |> Repo.update!()
+    else
+      clear_batch(row, output, now)
+    end
+  end
+
+  defp clear_batch(row, output, now) do
     row
     |> Ecto.Changeset.change(
       status: "idle",
@@ -79,41 +129,59 @@ defmodule Grange.Brewing do
       output_item: nil,
       started_at: nil,
       ready_at: nil,
-      last_output: row.output_item,
-      last_output_at: System.system_time(:millisecond)
+      last_output: output,
+      last_output_at: now
     )
     |> Repo.update!()
   end
 
   defp run(owner, action) do
     case fetch(action, "kind") do
-      "insert" -> insert(owner, fetch(action, "item"))
-      "remove" -> remove(owner)
-      "start" -> start(owner)
-      _ -> Repo.rollback("invalid brewery action")
+      "insert" ->
+        insert(owner, fetch(action, "item"), fetch(action, "count"))
+
+      "remove" ->
+        remove(owner)
+
+      "start" ->
+        start(owner)
+
+      _ ->
+        Repo.rollback("invalid brewery action")
     end
   end
 
-  defp insert(owner, item) do
+  defp insert(owner, item, raw_count) do
     row = row!(owner)
-    ensure_idle!(row)
     {output, _name} = recipe!(item)
+    count = normalize_count(raw_count)
 
-    if Map.get(Barn.map(owner), item, 0) < @batch_size do
-      Repo.rollback("you need 10 #{String.downcase(input_name(item))} in your barn")
+    cond do
+      row.status != "idle" ->
+        Repo.rollback("the brewery is busy")
+
+      row.input_item && row.input_item != item ->
+        Repo.rollback("take back the #{input_name(row.input_item)} first")
+
+      row.input_count + count > @max_stack ->
+        Repo.rollback("the brewery is full")
+
+      Map.get(Barn.map(owner), item, 0) < count ->
+        Repo.rollback("you need #{count} #{String.downcase(input_name(item))} in your barn")
+
+      true ->
+        :ok = Barn.sell(owner, item, count)
+
+        row
+        |> Ecto.Changeset.change(
+          input_item: item,
+          input_count: row.input_count + count,
+          output_item: output
+        )
+        |> Repo.update!()
+
+        result(owner)
     end
-
-    :ok = Barn.sell(owner, item, @batch_size)
-
-    row
-    |> Ecto.Changeset.change(
-      input_item: item,
-      input_count: @batch_size,
-      output_item: output
-    )
-    |> Repo.update!()
-
-    result(owner)
   end
 
   defp remove(owner) do
@@ -144,8 +212,8 @@ defmodule Grange.Brewing do
       row.status != "idle" ->
         Repo.rollback("the brewery is already brewing")
 
-      is_nil(row.input_item) ->
-        Repo.rollback("add 10 crops first")
+      is_nil(row.input_item) or row.input_count <= 0 ->
+        Repo.rollback("add a crop first")
 
       true ->
         now = System.system_time(:millisecond)
@@ -169,18 +237,16 @@ defmodule Grange.Brewing do
     end
   end
 
-  defp ensure_idle!(row) do
-    if row.status != "idle" or row.input_item do
-      Repo.rollback("the brewery is busy")
-    end
-  end
-
   defp recipe!(item) do
     case Map.fetch(@recipes, item) do
       {:ok, recipe} -> recipe
-      :error -> Repo.rollback(String.trim(@allowed_message))
+      :error -> Repo.rollback("the brewery does not accept that crop")
     end
   end
+
+  defp normalize_count(nil), do: 1
+  defp normalize_count(count) when is_integer(count) and count > 0, do: min(count, @max_stack)
+  defp normalize_count(_count), do: 1
 
   defp input_name(item) do
     case Crops.get(item) do

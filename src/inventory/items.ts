@@ -5,7 +5,9 @@ import type { MovablePropKey } from "../world/mapData";
 import type { AnimalId } from "../world/livestockData";
 import { BREW_ITEM_DEFS, type BrewItemId } from "./brewItems";
 import { MATERIAL_ITEM_DEFS, type MaterialItemId } from "./materialItems";
+import { POTION_ITEM_DEFS } from "./potionItems";
 import { CATALYST_ITEMS, FISH_ITEMS, ROD_ITEMS } from "./specialItems";
+import type { PotionItemId } from "../../shared/potions";
 
 export type ItemId =
 	| "hoe"
@@ -30,6 +32,7 @@ export type ItemId =
 	| "sprinkler"
 	| MaterialItemId
 	| BrewItemId
+	| PotionItemId
 	| AnimalId
 	| RodId
 	| FishId
@@ -44,6 +47,7 @@ export type ItemKind =
 	| "animal"
 	| "material"
 	| "drink"
+	| "potion"
 	| "catalyst";
 
 export interface ItemDef {
@@ -59,6 +63,7 @@ export interface ItemDef {
 export const ITEMS: Record<ItemId, ItemDef> = {
 	...MATERIAL_ITEM_DEFS,
 	...BREW_ITEM_DEFS,
+	...POTION_ITEM_DEFS,
 	...ROD_ITEMS,
 	...FISH_ITEMS,
 	...CATALYST_ITEMS,

@@ -12,7 +12,6 @@ defmodule Grange.BrewingTest do
 
   defp build(owner \\ "Alice") do
     FarmStore.ensure(owner)
-
     Repo.insert!(%Brewery{owner: owner, property: "brewery"})
   end
 
@@ -20,12 +19,13 @@ defmodule Grange.BrewingTest do
     Brewing.action(owner, Map.merge(%{"kind" => kind}, extra))
   end
 
-  test "ten wheat become one beer after the timer" do
+  test "one wheat becomes one beer after the 30-second cycle" do
     build()
-    Barn.add("Alice", "wheat", 10)
+    Barn.add("Alice", "wheat", 1)
 
     assert {:ok, inserted} = action("Alice", "insert", %{"item" => "wheat"})
     assert inserted.brewery.input_item == "wheat"
+    assert inserted.brewery.input_count == 1
     assert inserted.brewery.output_item == "beer"
     assert Barn.map("Alice")["wheat"] == 0
 
@@ -42,36 +42,60 @@ defmodule Grange.BrewingTest do
     assert finished.last_output == "beer"
   end
 
-  test "tomato and lettuce make their juices" do
+  test "a loaded stack brews one item per cycle" do
     build()
-    Barn.add("Alice", "tomato", 10)
-    Barn.add("Alice", "lettuce", 10)
+    Barn.add("Alice", "wheat", 3)
+    assert {:ok, inserted} = action("Alice", "insert", %{"item" => "wheat", "count" => 3})
+    assert inserted.brewery.input_count == 3
 
-    assert {:ok, tomato} = action("Alice", "insert", %{"item" => "tomato"})
-    assert tomato.brewery.output_item == "tomato_juice"
-    assert {:ok, _} = action("Alice", "remove")
-    assert Barn.map("Alice")["tomato"] == 10
+    assert {:ok, started} = action("Alice", "start")
+    finish = started.brewery.started_at + 3 * Brewing.brew_ms()
 
-    assert {:ok, lettuce} = action("Alice", "insert", %{"item" => "lettuce"})
-    assert lettuce.brewery.output_item == "lettuce_juice"
+    assert FarmStore.tick(finish) == ["Alice"]
+    assert Barn.map("Alice")["beer"] == 3
+
+    finished = Brewing.status("Alice")
+    assert finished.status == "idle"
+    assert finished.input_count == 0
+    assert finished.last_output == "beer"
   end
 
-  test "ten crops are required and rare crops are rejected" do
+  test "each accepted crop has the right drink or potion recipe" do
+    recipes = [
+      {"wheat", "beer"},
+      {"tomato", "tomato_juice"},
+      {"lettuce", "lettuce_juice"},
+      {"midas_wheat", "growth_potion"},
+      {"frost_lettuce", "capital_gain_potion"},
+      {"sunburst_tomato", "speed_potion"}
+    ]
+
+    for {crop, output} <- recipes do
+      owner = "Chef" <> Macro.camelize(crop)
+      build(owner)
+      Barn.add(owner, crop, 1)
+      assert {:ok, inserted} = action(owner, "insert", %{"item" => crop})
+      assert inserted.brewery.output_item == output
+    end
+  end
+
+  test "a stack can only hold one crop type and requires the barn stock" do
     build()
-    Barn.add("Alice", "wheat", 9)
-    Barn.add("Alice", "midas_wheat", 10)
+    Barn.add("Alice", "wheat", 1)
+    Barn.add("Alice", "tomato", 1)
 
-    assert {:error, "you need 10 wheat in your barn"} =
-             action("Alice", "insert", %{"item" => "wheat"})
+    assert {:ok, _} = action("Alice", "insert", %{"item" => "wheat"})
 
-    assert {:error, message} = action("Alice", "insert", %{"item" => "midas_wheat"})
-    assert message =~ "standard wheat"
-    assert Barn.map("Alice")["midas_wheat"] == 10
+    assert {:error, message} = action("Alice", "insert", %{"item" => "tomato"})
+    assert message =~ "take back"
+
+    assert {:error, message} = action("Alice", "insert", %{"item" => "wheat", "count" => 2})
+    assert message == "you need 2 wheat in your barn"
   end
 
   test "a batch can only be brewing once" do
     build()
-    Barn.add("Alice", "wheat", 10)
+    Barn.add("Alice", "wheat", 1)
     assert {:ok, _} = action("Alice", "insert", %{"item" => "wheat"})
     assert {:ok, _} = action("Alice", "start")
 
@@ -81,14 +105,20 @@ defmodule Grange.BrewingTest do
     assert {:error, "the brewery is already brewing"} = action("Alice", "start")
   end
 
-  test "removing crops returns them to the barn" do
+  test "removing crops returns the whole stack to the barn" do
     build()
-    Barn.add("Alice", "wheat", 10)
-    assert {:ok, _} = action("Alice", "insert", %{"item" => "wheat"})
+    Barn.add("Alice", "wheat", 3)
+    assert {:ok, _} = action("Alice", "insert", %{"item" => "wheat", "count" => 3})
 
     assert {:ok, removed} = action("Alice", "remove")
     assert removed.brewery.input_item == nil
-    assert Barn.map("Alice")["wheat"] == 10
+    assert Barn.map("Alice")["wheat"] == 3
+  end
+
+  test "the 2% luck bonus is a deterministic roll" do
+    assert Brewing.luck_bonus_chance() == 0.02
+    assert Brewing.luck_bonus?(fn -> 0.01 end)
+    refute Brewing.luck_bonus?(fn -> 0.5 end)
   end
 
   test "no brewery means no brewing" do
