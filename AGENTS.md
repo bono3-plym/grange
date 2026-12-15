@@ -54,7 +54,8 @@ Grange is a peaceful farming game with a hub world:
 - Buy wood planks, stone, and nails at the hardware store; they stack in the
   account inventory.
 - Visit the realtor on the marketplace to build a brewery from those materials.
-- Place the brewery and ferment 10 standard crops into beer or juice.
+- Place the brewery and ferment 10 standard crops into beer or juice, then
+  sell the drinks from the produce market's Drinks tab.
 - Take the train between your farm, the marketplace, and the casino.
 - Casino games (blackjack, poker, roulette, slots) spend and return
   Grangecoin.
@@ -1261,7 +1262,10 @@ or lettuce from the barn; rare mutant crops are rejected with an explanation.
 hour in normal play, shortened by `GRANGE_BREW_MS` in e2e). The farm tick calls
 `Brewing.finish_due/1`, which adds one finished drink to the barn and clears the
 batch. Outputs are `beer`, `tomato_juice`, and `lettuce_juice`; `barnSync`
-mirrors them into the inventory. Brewery actions are owner-only channel events.
+mirrors them into the inventory. The produce market's **Drinks** tab sells
+them through the same `sellProduce` event as crops (beer 100 GC, tomato juice
+250 GC, lettuce juice 200 GC). Brewery actions are owner-only channel events.
+Rod upgrades live in the hardware store's **Rods** tab, beside the tools.
 
 ### 8.13 Barn storage
 
@@ -1871,10 +1875,7 @@ Before finishing a change, verify:
 These are current realities, not necessarily desired behavior. Do not “fix”
 them silently as part of an unrelated change; mention them in the PR.
 
-- Settings, whitelist management, and some market tabs (`tools`, `train`) are
-  stubs.
-- Brewery outputs (`beer`, `tomato_juice`, `lettuce_juice`) have no market
-  listing yet, so they can be owned but not sold.
+- Settings and whitelist management are stubs.
 - Sun-Burst Tomato's extra 10% bonus seed is declared in the registry, but
   harvests no longer roll any rare/bonus seeds.
 - Rare-crop catalysts are dev/admin-only for now (no market or drop source);

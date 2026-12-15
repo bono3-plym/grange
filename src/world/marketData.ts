@@ -1,6 +1,8 @@
 import { CROPS, type CropId } from "../../shared/crops";
 import type { TrainUpgradeId } from "../../shared/train";
+import { BREW_ITEM_IDS, type BrewItemId } from "../inventory/brewItems";
 import { ITEMS, type ItemId } from "../inventory/items";
+import { DRINK_MARKET_ITEMS } from "./drinkMarketData";
 import {
 	FISH,
 	FISH_ORDER,
@@ -19,10 +21,10 @@ export type MarketId = "seed" | "produce" | "hardware" | "train-depot" | "butche
 /** A buy/sell tab shown inside a market window. */
 export type MarketCategoryId =
 	| "seeds"
-	| "tools"
 	| "train"
 	| "animal-products"
 	| "sell"
+	| "drinks"
 	| "fish"
 	| "rods"
 	| "supplies"
@@ -57,6 +59,7 @@ export type MarketItemId =
 	| LivestockProductId
 	| FishId
 	| RodId
+	| BrewItemId
 	| TrainUpgradeId;
 
 export interface MarketItem {
@@ -171,6 +174,7 @@ export const MARKET_ITEMS = {
 	shovel: toolItem("shovel", "🧹", 40, "Dig up fences and objects."),
 	fence: toolItem("fence", "🪵", 5, "Click grass to place a fence post."),
 	gate: toolItem("gate", "🚪", 25, "Click grass to place a gate."),
+	...DRINK_MARKET_ITEMS,
 	...TRAIN_MARKET_ITEMS,
 	"wood-plank": toolItem("wood-plank", "🪵", 20, "Sawn timber for building projects."),
 	stone: toolItem("stone", "🪨", 15, "Rough stone for foundations."),
@@ -204,13 +208,6 @@ export const MARKET_CATEGORIES: Record<MarketCategoryId, MarketCategory> = {
 		items: ["wood-plank", "stone", "nails"],
 		slots: 8,
 	},
-	tools: {
-		id: "tools",
-		label: "Tools",
-		description: "Buy tools for working the fields.",
-		items: [],
-		slots: 8,
-	},
 	train: {
 		id: "train",
 		label: "Train",
@@ -231,6 +228,13 @@ export const MARKET_CATEGORIES: Record<MarketCategoryId, MarketCategory> = {
 			"sunburst_tomato",
 		],
 		slots: 12,
+	},
+	drinks: {
+		id: "drinks",
+		label: "Drinks",
+		description: "Sell the beer and juices brewed at your brewery.",
+		items: [...BREW_ITEM_IDS],
+		slots: 8,
 	},
 	"animal-products": {
 		id: "animal-products",
@@ -294,13 +298,13 @@ export const MARKETS: Record<Exclude<MarketId, "butcher">, MarketDefinition> = {
 	produce: {
 		id: "produce",
 		title: "Produce Market",
-		categories: ["sell", "animal-products", "fish", "rods", "tools"],
+		categories: ["sell", "drinks", "animal-products", "fish"],
 		defaultCategory: "sell",
 	},
 	hardware: {
 		id: "hardware",
 		title: "Hardware Store",
-		categories: ["materials", "equipment", "build", "supplies"],
+		categories: ["materials", "equipment", "rods", "build", "supplies"],
 		defaultCategory: "materials",
 	},
 	"train-depot": {
@@ -310,29 +314,3 @@ export const MARKETS: Record<Exclude<MarketId, "butcher">, MarketDefinition> = {
 		defaultCategory: "train",
 	},
 };
-
-/** Clamps a sell quantity into the 1..max range (at least 1). */
-export function clampQuantity(value: number, max: number): number {
-	const upper = Math.max(1, Math.floor(max));
-	if (!Number.isFinite(value)) return 1;
-	return Math.min(Math.max(1, Math.floor(value)), upper);
-}
-
-/** The server caps every seed stack at this many seeds. */
-export const MAX_SEED_STACK = 99;
-
-/**
- * The most seeds a buyer can purchase in one order. Limited by what their
- * balance affords and the remaining room in the seed stack; returns 0 when
- * even a single seed is out of reach.
- */
-export function maxSeedPurchase(
-	price: number,
-	balance: number,
-	owned: number,
-): number {
-	if (!Number.isFinite(price) || price <= 0) return 0;
-	const affordable = Math.floor(Math.max(0, balance) / price);
-	const room = Math.max(0, MAX_SEED_STACK - Math.max(0, Math.floor(owned)));
-	return Math.max(0, Math.min(affordable, room));
-}

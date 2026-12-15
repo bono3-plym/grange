@@ -325,13 +325,8 @@ export class FarmMapScene extends ex.Scene<SceneActivationData> {
 	/** Mirrors the authoritative farm snapshot into the per-object layers. */
 	private syncFarmLayers(farm: ActiveFarm | null): void {
 		syncFarmLayers(
-			this.blocks,
-			this.farmProps,
-			this.fences,
-			this.sprinklers,
-			this.animals,
-			farm,
-			farm?.has_train !== false,
+			this.blocks, this.farmProps, this.fences, this.sprinklers, this.animals,
+			farm, farm?.has_train !== false,
 		);
 	}
 
