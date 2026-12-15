@@ -1,8 +1,10 @@
 import type * as ex from "excalibur";
 import { isEmoteWheelOpen } from "../emotes/emoteStore";
 import { catalystForItem } from "../../shared/crops";
+import { potionForItem } from "../../shared/potions";
 import { isChatComposing } from "../chat/chatStore";
 import { activateCatalyst } from "../inventory/catalystUse";
+import { activatePotion } from "../inventory/potionUse";
 import { farmToolForItem } from "../inventory/items";
 import { isInventoryBlockingInput } from "../inventory/inventoryStore";
 import { useGameStore } from "../store";
@@ -18,10 +20,13 @@ import type { AnimalPlacementPreview } from "./AnimalPlacementPreview";
 import type { AnimalLayer } from "./AnimalLayer";
 import { isAnimalId, pickupAnimal } from "./animalPlacement";
 import type { FarmPropLayer } from "./farmPropLayer";
+import { useLeadStore } from "./leadStore";
 import { withinInteractionRange } from "./interaction";
 import { actOnSprinkler, sprinklerNear } from "./sprinklerActions";
 import type { SprinklerPlacementPreview } from "./SprinklerPlacementPreview";
 import { clearEmote } from "./farmerEmoteState";
+import { isTroughItem, removeTrough, troughAt } from "./troughData";
+import type { TroughPlacementPreview } from "./TroughPlacementPreview";
 import {
 	isMovablePropAsset,
 	ownsFarmTile,
@@ -39,7 +44,9 @@ export interface FarmToolHost {
 	fencePlacement: FencePlacementPreview;
 	sprinklerPlacement: SprinklerPlacementPreview;
 	animalPlacement: AnimalPlacementPreview;
+	troughPlacement: TroughPlacementPreview;
 	animals: AnimalLayer;
+	onOpenTrough?: (troughId: number) => void;
 	canEdit(): boolean;
 	canRearrangeProps(): boolean;
 	isDeactivated(): boolean;
@@ -75,6 +82,10 @@ export class FarmToolInput {
 				activateCatalyst(item);
 				return;
 			}
+			if (item && potionForItem(item)) {
+				activatePotion(item);
+				return;
+			}
 			if (this.host.barn.handleClick(evt.worldPos, item, this.host.farmProps)) return;
 			if (this.host.sign?.handleClick(evt.worldPos)) { this.host.onUseSign?.(); return; }
 			const farm = useGameStore.getState().activeFarm;
@@ -104,6 +115,24 @@ export class FarmToolInput {
 				return this.host.animalPlacement.start(item, evt.worldPos, farm,
 					this.host.blocks, this.host.player.pos);
 			}
+			if (isTroughItem(item) && farm) {
+				if (!this.host.canEdit()) return this.host.reportReadOnly();
+				return this.host.troughPlacement.start(item, evt.worldPos, farm,
+					this.host.blocks, this.host.player.pos);
+			}
+			if (item !== "shovel" && farm) {
+				const col = Math.floor(evt.worldPos.x / TILE_SIZE);
+				const row = Math.floor(evt.worldPos.y / TILE_SIZE);
+				const clickedTrough = troughAt(farm, col, row);
+				if (clickedTrough && this.host.onOpenTrough) {
+					if (!withinInteractionRange(this.host.player.pos, evt.worldPos)) {
+						this.host.report("Too far away to reach that.");
+						return;
+					}
+					this.host.onOpenTrough(clickedTrough.id);
+					return;
+				}
+			}
 			this.painting = farmToolForItem(item) !== null;
 			this.strokeTiles.clear();
 			this.applyToolAt(evt.worldPos);
@@ -120,6 +149,8 @@ export class FarmToolInput {
 				this.host.sprinklerPlacement.update(evt.worldPos, farm);
 			if (this.host.animalPlacement.active && farm)
 				this.host.animalPlacement.update(evt.worldPos, farm, this.host.blocks, this.host.player.pos);
+			if (this.host.troughPlacement.active && farm)
+				this.host.troughPlacement.update(evt.worldPos, farm, this.host.blocks, this.host.player.pos);
 			if (this.painting) this.applyToolAt(evt.worldPos);
 		});
 		pointers.primary.on("up", (evt) => {
@@ -146,6 +177,11 @@ export class FarmToolInput {
 				this.host.animalPlacement.release(evt.worldPos, farm, this.host.blocks,
 					this.host.player.pos, this.host.owner, (message) => this.host.report(message));
 			} else this.host.animalPlacement.clear();
+			if (this.host.troughPlacement.active && farm && !this.disabled() && this.host.canEdit() &&
+				selectedFarmItem() === this.host.troughPlacement.selectedItem) {
+				this.host.troughPlacement.release(evt.worldPos, farm, this.host.blocks,
+					this.host.player.pos, this.host.owner, (message) => this.host.report(message));
+			} else this.host.troughPlacement.clear();
 			this.clear();
 		});
 	}
@@ -219,6 +255,10 @@ export class FarmToolInput {
 				this.host.report("Only the farm owner can pick up animals.");
 				return;
 			}
+			if (useLeadStore.getState().full()) {
+				this.host.report("Your lead is full. Release or load one first.");
+				return;
+			}
 			pickupAnimal(this.host.owner, clickedAnimal.species, clickedAnimal.x, clickedAnimal.y, clickedAnimal.id,
 				(message) => this.host.report(message));
 			return;
@@ -237,6 +277,11 @@ export class FarmToolInput {
 
 		if (item === "shovel") {
 			const active = useGameStore.getState().activeFarm;
+			const clickedTrough = troughAt(active, column, row);
+			if (clickedTrough) {
+				removeTrough(this.host.owner, column, row, (message) => this.host.report(message));
+				return;
+			}
 			const sprinkler = active ? sprinklerNear(active, worldPos.x, worldPos.y) : null;
 			if (sprinkler) {
 				actOnSprinkler(this.host.owner, sprinkler.x, sprinkler.y, "shovel",

@@ -6,7 +6,7 @@ import {
 import { CROPS, STANDARD_CROPS } from "../../shared/crops";
 import { FISH, FISH_ORDER, RODS, ROD_ORDER } from "./fishingData";
 import { MARKET_CATEGORIES, MARKET_ITEMS, MARKETS } from "./marketData";
-import { clampQuantity, maxSeedPurchase } from "./marketLimits";
+import { clampQuantity, maxSeedPurchase } from "./marketMath";
 
 describe("market definitions", () => {
 	it("gives the seed market a seeds tab", () => {
@@ -121,6 +121,7 @@ describe("market definitions", () => {
 			"rods",
 			"build",
 			"supplies",
+			"decor",
 		]);
 		expect(MARKETS.hardware.defaultCategory).toBe("materials");
 		expect(MARKET_CATEGORIES.materials.items).toEqual([
@@ -131,7 +132,13 @@ describe("market definitions", () => {
 		expect(MARKET_ITEMS["wood-plank"].price).toBe(20);
 		expect(MARKET_ITEMS.stone.price).toBe(15);
 		expect(MARKET_ITEMS.nails.price).toBe(5);
-		expect(MARKET_CATEGORIES.supplies.items).toEqual(["sprinkler"]);
+		expect(MARKET_CATEGORIES.supplies.items).toEqual([
+			"sprinkler",
+			"feeding-trough",
+			"water-trough",
+			"empty-bucket",
+			"animal-feed",
+		]);
 		expect(MARKET_CATEGORIES.equipment.items).toEqual([
 			"hoe",
 			"watering-can",
@@ -139,6 +146,9 @@ describe("market definitions", () => {
 			"shovel",
 		]);
 		expect(MARKET_CATEGORIES.build.items).toEqual(["fence", "gate"]);
+		// The Decorations tab is rendered by its own stall, not the generic grid.
+		expect(MARKET_CATEGORIES.decor.items).toEqual([]);
+		expect(MARKET_CATEGORIES.decor.label).toBe("Decorations");
 		expect(MARKET_ITEMS.sprinkler.kind).toBe("buy");
 		expect(MARKET_ITEMS.sprinkler.price).toBe(75);
 		expect(MARKET_ITEMS.fence.price).toBe(5);

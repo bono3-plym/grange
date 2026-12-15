@@ -37,8 +37,11 @@ defmodule Grange.FarmStore do
     FarmSprinkler,
     FarmSprinklers,
     FarmTick,
+    FarmTrough,
+    FarmTroughs,
     FarmView,
     FieldWater,
+    HarvestLuck,
     Inventory,
     InventoryItem,
     InventorySlot,
@@ -172,9 +175,11 @@ defmodule Grange.FarmStore do
       FarmFence,
       FarmGate,
       FarmSprinkler,
+      FarmTrough,
       FarmProp,
       Grange.NpcQuestRecord,
       FarmAnimal,
+      Grange.PlayerEffect,
       FarmRecord
     ]
     |> Enum.each(&Repo.delete_all/1)
@@ -241,6 +246,12 @@ defmodule Grange.FarmStore do
        when kind in [:place_sprinkler, :remove_sprinkler],
        do: FarmSprinklers.action(owner, kind, x, y)
 
+  defp mutate(owner, _actor, :place_trough, x, y, opts),
+    do: FarmTroughs.place(owner, opts[:trough_kind], x, y)
+
+  defp mutate(owner, _actor, :remove_trough, x, y, _opts),
+    do: FarmTroughs.remove(owner, x, y)
+
   defp mutate(owner, actor, kind, x, y, opts) do
     case tile_at(owner, x, y) do
       nil -> {:error, "no tilled tile here"}
@@ -273,6 +284,7 @@ defmodule Grange.FarmStore do
 
       Crops.can_harvest?(crop_id, opts[:tool]) ->
         Barn.add(owner, crop_id, 1)
+        HarvestLuck.apply(owner, crop_id)
         regrow_or_clear(owner, tile, crop_id, remaining)
 
       true ->
