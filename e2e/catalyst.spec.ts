@@ -90,11 +90,11 @@ test("a catalyst transforms matching crops at dawn", async ({ page }) => {
 
 	await page.reload();
 	await waitForWorld(page);
-	await page.keyboard.press("9");
 	const shard = page.locator('[data-item="sun-shard"]');
 	await expect(shard).toHaveCount(1);
 
 	// Selecting the catalyst and clicking the world uses it.
+	await shard.click();
 	await page.mouse.click(500, 400);
 	await expect(page.getByTestId("notification-feed")).toContainText(
 		"will transform your Tomato at dawn",
