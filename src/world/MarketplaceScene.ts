@@ -15,6 +15,7 @@ import {
 	MARKETPLACE_ROWS,
 	MARKETPLACE_SEED_MARKET_ENTRANCE,
 	MARKETPLACE_TRAIN_DEPOT,
+	MARKETPLACE_RIDE_STOP,
 	MARKETPLACE_TRAIN_STOP,
 	MARKETPLACE_WIDTH,
 	BUTCHER_ENTRANCE,
@@ -23,6 +24,7 @@ import {
 } from "./marketplaceData";
 import { marketplaceImages } from "./marketplaceResources";
 import { TILE_SIZE } from "./mapData";
+import { setCarriedHorse, takeCarriedHorse } from "./ridingState";
 import { marketplaceWalkObstacles } from "./sceneObstacles";
 import { addProps, addTerrain } from "./sceneRendering";
 import { findTrainRest, TrainController } from "./train";
@@ -57,6 +59,7 @@ export class MarketplaceScene extends WalkingScene {
 		onPlayerPosition: (position: { x: number; y: number }) => void,
 		onOpenRealtor: () => void,
 		private readonly onTalkToWalt?: () => void,
+		onRideHome?: () => void,
 	) {
 		super({
 			area: "Marketplace",
@@ -70,13 +73,26 @@ export class MarketplaceScene extends WalkingScene {
 				{
 					position: ex.vec(MARKETPLACE_TRAIN_STOP.x, MARKETPLACE_TRAIN_STOP.y),
 					prompt: "Press E to board the train or load animals",
-					canInteract: () => this.train?.canBoard() ?? false,
+					canInteract: () =>
+						useGameStore.getState().activeFarm?.has_train !== false &&
+						(this.train?.canBoard() ?? false),
 					action: () => {
 						if (useLeadStore.getState().animals.length > 0) {
 							useInventoryStore.getState().setTrainCargoOpen(true);
 						} else {
 							onOpenTravel();
 						}
+					},
+				},
+				{
+					// A rider leaves by the west road they came in on, not the
+					// train platform.
+					position: ex.vec(MARKETPLACE_RIDE_STOP.x, MARKETPLACE_RIDE_STOP.y),
+					prompt: "Press E to ride home to your farm",
+					mountedOnly: true,
+					action: () => {
+						setCarriedHorse(this.carriedHorse?.color ?? null);
+						onRideHome?.();
 					},
 				},
 				{
@@ -157,12 +173,13 @@ export class MarketplaceScene extends WalkingScene {
 				{
 					position: ex.vec(WALT_MARKET_SPAWN.x, WALT_MARKET_SPAWN.y),
 					prompt: "Press E or Enter to talk to Walt",
+					radius: Number.POSITIVE_INFINITY,
 					canInteract: () => {
 						const hasTrain =
 							useGameStore.getState().activeFarm?.has_train ?? true;
 						const stage = useNpcStore.getState().status?.stage;
 						if (!shouldShowMarketWalt(hasTrain, stage)) return false;
-						const pos = marketWaltPosition(stage);
+						const pos = this.walt?.actor.pos ?? marketWaltPosition(stage);
 						return this.player.pos.distance(ex.vec(pos.x, pos.y)) <= WALT_REACH;
 					},
 					action: () => this.onTalkToWalt?.(),
@@ -198,6 +215,10 @@ export class MarketplaceScene extends WalkingScene {
 		context: ex.SceneActivationContext<SceneActivationData>,
 	): void {
 		super.onActivate(context);
+		// Seating happens after the spawn is applied, so the horse lands with
+		// the player on the west road rather than at the default spawn.
+		const carried = takeCarriedHorse();
+		if (carried) this.carryHorse(carried);
 		this.train?.reset(context.data?.trainArriving ?? false);
 		this.autoWaltShownStage = null;
 	}
@@ -214,10 +235,11 @@ export class MarketplaceScene extends WalkingScene {
 			this.updateHub(step);
 			return;
 		}
-		this.player.graphics.visible = true;
+		// A rider is drawn by the carried horse's saddle, not by the walker.
+		this.player.graphics.visible = !(this.carriedHorse?.isMounted ?? false);
 		const hasTrain = useGameStore.getState().activeFarm?.has_train ?? true;
 		const stage = useNpcStore.getState().status?.stage;
-		this.walt?.update(hasTrain, stage);
+		this.walt?.update(hasTrain, stage, this.player.pos, step);
 
 		if (
 			!hasTrain &&
@@ -234,6 +256,7 @@ export class MarketplaceScene extends WalkingScene {
 
 	/** Plays the train's departure, resolving once it has left the screen. */
 	async departTrain(): Promise<void> {
+		if (useGameStore.getState().activeFarm?.has_train === false) return;
 		if (!this.train?.canBoard()) return;
 		await new Promise<void>((resolve) => this.train?.depart(resolve));
 	}
