@@ -199,6 +199,19 @@ export const FARM_TRAIN_ENGINE_STOP = { x: 1070, y: 600 } as const;
  * the parked train so they rise out from behind it. */
 export const FARM_TRAIN_ARRIVAL_SPAWN = { x: 960, y: 530 } as const;
 
+/**
+ * Where a rider leaves the farm on horseback: the eastern road out of the
+ * valley, well clear of the train platform so the two routes never overlap.
+ */
+export const FARM_RIDE_STOP = { x: 1105, y: 620 } as const;
+/** How close a rider must be to the eastern road to take it. */
+export const FARM_RIDE_REACH = 70;
+
+/** True when a mounted player stands where the road leaves the farm. */
+export function isNearFarmRide(x: number, y: number): boolean {
+	return Math.hypot(x - FARM_RIDE_STOP.x, y - FARM_RIDE_STOP.y) <= FARM_RIDE_REACH;
+}
+
 /** The cart and engine share one continuous boarding area. */
 export function isNearFarmTrain(x: number, y: number): boolean {
 	const nearestX = Math.max(
@@ -239,6 +252,24 @@ export function terrainAt(column: number, row: number): TerrainKey {
 
 /** The water occupies the bottom row; players fish from the shore above it. */
 export const WATER_TOP = 11 * TILE_SIZE;
+
+/** Column of the wooden bridge crossing the farm's bottom water row. */
+export const BRIDGE_COLUMN = 3;
+
+/** Where the player returns on the farm after walking back out of the corn maze. */
+export const BRIDGE_RETURN_SPAWN = {
+	x: BRIDGE_COLUMN * TILE_SIZE + TILE_SIZE / 2,
+	y: 10 * TILE_SIZE - 16,
+} as const;
+
+/** True when the player is standing on or at the entrance of the farm bridge. */
+export function isNearFarmBridge(pos: { x: number; y: number }): boolean {
+	return (
+		pos.x >= BRIDGE_COLUMN * TILE_SIZE - 8 &&
+		pos.x <= (BRIDGE_COLUMN + 1) * TILE_SIZE + 8 &&
+		pos.y >= 10 * TILE_SIZE - 32
+	);
+}
 
 /** How close (world pixels) a player's feet must be to the water to fish. */
 export const FISHING_REACH = 56;

@@ -1,9 +1,5 @@
 import * as ex from "excalibur";
 import type { FarmToolId } from "../../shared/farm";
-import { isChatComposing } from "../chat/chatStore";
-import { playerSpeedMultiplier } from "../effects/playerEffects";
-import { isEmoteWheelOpen } from "../emotes/emoteStore";
-import { isInventoryBlockingInput } from "../inventory/inventoryStore";
 import { farmToolForItem } from "../inventory/items";
 import { isNightNow, useGameStore } from "../store";
 import { AnimalLayer } from "./AnimalLayer";
@@ -11,45 +7,43 @@ import { BlockRegistry } from "./blocking";
 import { useComboStore } from "./comboStore";
 import { CropLayer } from "./cropLayer";
 import { FarmBarn } from "./FarmBarn";
-import { canOpenFarmEmotes, FarmEmotes } from "./farmSceneEmotes";
-import { playFarmerAction } from "./farmerSprite";
-import { FarmRider } from "./farmRider";
 import { FarmPlacements } from "./farmPlacements";
 import { FarmTravel } from "./FarmTravel";
 import { performFarmAction } from "./farmActionRunner";
 import { ComboController } from "./farmCombo";
+import { playFarmerAction } from "./farmerSprite";
 import { FarmFishing } from "./farmFishing";
 import type { FarmHudSnapshot } from "./farmHud";
 import { FarmNpc } from "./farmNpc";
-import { useNpcStore } from "./npcStore";
-import { canEditFarm } from "./farmPermissions";
-import { canRearrangeProps } from "./farmPropActions";
 import { FarmPropLayer } from "./farmPropLayer";
+import { FarmRider } from "./farmRider";
+import { canOpenFarmEmotes, FarmEmotes } from "./farmSceneEmotes";
 import { FarmSceneHud } from "./farmSceneHud";
-import { clearStalePlacements, farmActionOnSpace } from "./farmSceneInput";
-import { updateFarmInteractions } from "./farmSceneInteractions";
 import { pauseFarmScene } from "./farmScenePause";
 import { FarmScenePresence } from "./farmScenePresence";
-import {
-	createFarmPlayer,
-	freezeFarmPlayer,
-	moveFarmPlayer,
-	syncSceneLayers,
-} from "./farmSceneSetup";
+import { createFarmPlayer, syncSceneLayers } from "./farmSceneSetup";
 import { FarmTileSync } from "./farmSceneTiles";
-import { buildTerrain } from "./farmTerrain";
-import { FarmToolInput } from "./farmToolInput";
+import {
+	createFarmToolInput,
+	type FarmUpdateRefs,
+	runFarmPreUpdate,
+} from "./farmSceneUpdate";
+import { addFarmBridge, buildTerrain } from "./farmTerrain";
+import type { FarmToolInput } from "./farmToolInput";
 import { selectedFarmItem } from "./fenceActions";
 import { FenceLayer } from "./fenceRendering";
 import { FrameClock } from "./frameClock";
+import { farmHorseSpawns } from "./horseData";
+import { setCarriedHorse, takeCarriedHorse } from "./ridingState";
 import { HorseRiding } from "./horseRiding";
 import { InputManager } from "./InputManager";
-import { clearLeadFollowers, updateLeadFollowers } from "./leadFollowers";
+import { clearLeadFollowers } from "./leadFollowers";
 import { MAP_HEIGHT, MAP_WIDTH, props } from "./mapData";
+import { useNpcStore } from "./npcStore";
 import { farmWalkObstacles, setFarmLandLevel } from "./sceneObstacles";
 import { SprinklerLayer } from "./sprinklerRendering";
-import { SweepFx } from "./sweepFx";
 import { StorylineSign } from "./storylineSign";
+import { SweepFx } from "./sweepFx";
 import { findTrainRest, TrainController } from "./train";
 import { farmTrainOptions } from "./trainOptions";
 import { TroughLayer } from "./TroughLayer";
@@ -60,40 +54,42 @@ export class FarmMapScene extends ex.Scene<SceneActivationData> {
 	onFarmUpdate: ((snapshot: FarmHudSnapshot) => void) | null = null;
 
 	private inputManager!: InputManager;
-	private player!: ex.Actor;
+	player!: ex.Actor;
 	private sheet!: ex.SpriteSheet;
 	private terrain!: ex.TileMap;
 	private tileSync!: FarmTileSync;
+	private travelingToMaze = false;
 	private readonly crops = new CropLayer(this);
 	private readonly sweepFx = new SweepFx(this);
 	private readonly combo = new ComboController();
 	readonly blocks = new BlockRegistry();
 	readonly fences = new FenceLayer(this, this.blocks);
 	readonly farmProps = new FarmPropLayer(this, this.blocks);
-	private readonly placements = new FarmPlacements(this, this.farmProps);
+	readonly placements = new FarmPlacements(this, this.farmProps);
 	readonly sprinklers = new SprinklerLayer(this);
 	readonly animals = new AnimalLayer(this, () => this.isOwner);
 	readonly troughs = new TroughLayer(this, this.blocks);
 	private toolInput!: FarmToolInput;
-	private readonly hud = new FarmSceneHud((s) => this.onFarmUpdate?.(s));
+	readonly hud = new FarmSceneHud((s) => this.onFarmUpdate?.(s));
 	private deactivated = false;
 	private readonly travel: FarmTravel;
 	private readonly riding: HorseRiding;
-	private readonly barn: FarmBarn;
+	readonly barn: FarmBarn;
 	private readonly fishing: FarmFishing;
 	private npc?: FarmNpc;
 	private train!: TrainController;
-	private sign!: StorylineSign;
-	private presence?: FarmScenePresence;
+	sign!: StorylineSign;
+	presence?: FarmScenePresence;
 	private rider!: FarmRider;
 	private emotes!: FarmEmotes;
 	private paused = false;
+	private updateRefs!: FarmUpdateRefs;
 	/** Wall-clock gameplay step; see `frameClock.ts`. */
 	private readonly frameClock = new FrameClock();
 
 	constructor(
-		private readonly owner: string,
-		private readonly isOwner: boolean,
+		readonly owner: string,
+		readonly isOwner: boolean,
 		onPromptChange: (prompt: string | null) => void,
 		onAreaChange: (area: WorldArea) => void,
 		onFish: () => void,
@@ -102,17 +98,28 @@ export class FarmMapScene extends ex.Scene<SceneActivationData> {
 		private readonly onOpenBrewery: () => void,
 		private readonly onOpenSign: () => void,
 		onOpenTravel: () => void,
-		private readonly onOpenSignTravel?: () => void,
-		private readonly onOpenTrough?: (troughId: number) => void,
+		readonly onOpenSignTravel?: () => void,
+		onRideToMarketplace?: () => void,
+		readonly onOpenTrough?: (troughId: number) => void,
 	) {
 		super();
-		this.fishing = new FarmFishing(isOwner, onFish, onPromptChange, () => this.fillBucket());
+		this.fishing = new FarmFishing(
+			isOwner,
+			onFish,
+			onPromptChange,
+			() => this.fillBucket(),
+		);
 		this.travel = new FarmTravel(
 			(p) => this.fishing.setTravelPrompt(p),
 			onAreaChange,
 			onOpenTravel,
 			isOwner,
 			isNightNow,
+			() => {
+				const color = this.riding.currentColor();
+				if (color) setCarriedHorse(color);
+				onRideToMarketplace?.();
+			},
 		);
 		this.riding = new HorseRiding((prompt) =>
 			this.fishing.setRidePrompt(prompt),
@@ -129,8 +136,13 @@ export class FarmMapScene extends ex.Scene<SceneActivationData> {
 		this.sheet = terrain.sheet;
 		this.terrain = terrain.tileMap;
 		this.add(this.terrain);
+		addFarmBridge(this);
 
-		this.tileSync = new FarmTileSync({ terrain: this.terrain, sheet: this.sheet, crops: this.crops });
+		this.tileSync = new FarmTileSync({
+			terrain: this.terrain,
+			sheet: this.sheet,
+			crops: this.crops,
+		});
 
 		// Populate saved farm props and their collision/tool footprints.
 		setFarmLandLevel(farm?.land_level ?? 0);
@@ -139,46 +151,78 @@ export class FarmMapScene extends ex.Scene<SceneActivationData> {
 
 		// The train is animated separately from the static prop layer. Its
 		// engine and cargo come from the farm snapshot, so upgrades show here.
-		this.train = new TrainController(findTrainRest(props), this, farmTrainOptions());
+		this.train = new TrainController(
+			findTrainRest(props),
+			this,
+			farmTrainOptions(),
+		);
 		this.sign = new StorylineSign(this);
 
 		this.player = createFarmPlayer(this);
-		this.rider = new FarmRider(this, this.player, this.riding, this.inputManager);
-		this.presence = new FarmScenePresence(this, this.player, (t) => this.hud.report(t));
+		this.rider = new FarmRider(
+			this,
+			this.player,
+			this.riding,
+			this.inputManager,
+		);
+		this.presence = new FarmScenePresence(this, this.player, (t) =>
+			this.hud.report(t),
+		);
 		this.npc = new FarmNpc(this);
 		this.emotes = new FarmEmotes(this.player, () =>
-			canOpenFarmEmotes(this.paused, this.fishing.isPaused, this.train.isParked()),
+			canOpenFarmEmotes(
+				this.paused,
+				this.fishing.isPaused,
+				this.train.isParked(),
+			),
 		);
 
-		// Populate the grazing horses.
-		this.riding.spawn(this, farmWalkObstacles);
+		// Populate the herd: the farm's own horse once the storyline grants one,
+		// otherwise the starter herd.
+		this.riding.spawn(this, farmWalkObstacles, farmHorseSpawns(farm?.horse));
 
-		this.toolInput = new FarmToolInput({
+		this.updateRefs = {
 			owner: this.owner,
+			isOwner: this.isOwner,
 			player: this.player,
+			camera: this.camera,
 			blocks: this.blocks,
 			farmProps: this.farmProps,
-			barn: this.barn,
-			placement: this.placements.prop,
-			fencePlacement: this.placements.fence,
-			sprinklerPlacement: this.placements.sprinkler,
-			animalPlacement: this.placements.animal,
-			troughPlacement: this.placements.trough,
+			fences: this.fences,
+			sprinklers: this.sprinklers,
 			animals: this.animals,
-			onOpenTrough: this.onOpenTrough,
-			canEdit: () => canEditFarm(useGameStore.getState().activeFarm, this.isOwner),
-			canRearrangeProps: () => canRearrangeProps(this.isOwner),
-			isDeactivated: () => this.deactivated,
-			report: (msg) => this.hud.report(msg),
-			reportReadOnly: () => this.hud.report("The owner has visitor editing off."),
-			updateHover: (pos) => this.hud.hover(pos),
-			performAction: (c, r) => this.performAction(c, r),
-			bonkAt: (pos) => this.presence?.bonkAt(pos.x, pos.y) ?? false,
+			troughs: this.troughs,
+			placements: this.placements,
+			tileSync: this.tileSync,
+			train: this.train,
+			travel: this.travel,
+			barn: this.barn,
+			fishing: this.fishing,
+			riding: this.riding,
+			npc: this.npc,
 			sign: this.sign,
-			onUseSign: this.onOpenSignTravel,
-		});
+			presence: this.presence,
+			rider: this.rider,
+			emotes: this.emotes,
+			hud: this.hud,
+			combo: this.combo,
+			sweepFx: this.sweepFx,
+			onTalkToNpc: this.onTalkToNpc,
+			onOpenHouse: this.onOpenHouse,
+			onOpenBrewery: this.onOpenBrewery,
+			onOpenSign: this.onOpenSign,
+			onOpenSignTravel: this.onOpenSignTravel,
+			onOpenTrough: this.onOpenTrough,
+			performAction: (c, r) => this.performAction(c, r),
+		};
+		this.toolInput = createFarmToolInput(
+			this.updateRefs,
+			() => this.deactivated,
+		);
 		this.toolInput.attach(engine);
-		engine.input.pointers.primary.on("down", () => playFarmerAction(this.player));
+		engine.input.pointers.primary.on("down", () =>
+			playFarmerAction(this.player),
+		);
 
 		this.camera.pos = ex.vec(MAP_WIDTH / 2, MAP_HEIGHT / 2);
 		this.setHeldTool(farmToolForItem(selectedFarmItem()));
@@ -197,7 +241,9 @@ export class FarmMapScene extends ex.Scene<SceneActivationData> {
 		context: ex.SceneActivationContext<SceneActivationData>,
 	): void {
 		if (this.deactivated) this.inputManager = new InputManager();
-		this.deactivated = false; this.paused = false;
+		this.deactivated = false;
+		this.paused = false;
+		this.travelingToMaze = false;
 		this.frameClock.reset();
 		this.travel.activate();
 		if (context.data?.spawn) {
@@ -209,82 +255,30 @@ export class FarmMapScene extends ex.Scene<SceneActivationData> {
 		this.sign.syncVisibility(hasTrain, useNpcStore.getState().status?.stage);
 		this.presence?.update(0);
 		this.emotes.attach();
+		// Coming back from town, the player lands in the saddle on the same
+		// horse. Scenes are activated, not re-initialised, so this lives here.
+		const carried = takeCarriedHorse();
+		if (carried) this.riding.mountOwned(this.player, carried);
+	}
+
+	/** Swaps the herd in place when the farm gains or loses its own horse. */
+	private syncHerd(): void {
+		const spawns = farmHorseSpawns(useGameStore.getState().activeFarm?.horse);
+		this.riding.sync(this, farmWalkObstacles, spawns);
 	}
 
 	override onPreUpdate(engine: ex.Engine, _delta: number): void {
 		const step = this.frameClock.step();
-		if (this.emotes.handle(this.inputManager)) return;
-		const blocked = isInventoryBlockingInput() || isChatComposing();
-		clearStalePlacements(
-			selectedFarmItem(), blocked, this.placements.prop, this.placements.fence,
-			this.placements.sprinkler, this.placements.animal, this.placements.trough,
-		);
-		const farm = this.ownedFarm();
-		this.train.setVisible(farm?.has_train !== false);
-		this.train.update(step);
-		this.player.graphics.visible = this.train.isParked() && !this.riding.isMounted();
-		this.tileSync.syncLandLevel(farm);
-		syncSceneLayers(this, farm);
-		this.sprinklers.update(step);
-		this.animals.update(step);
-		updateLeadFollowers(this, step);
-		this.presence?.update(step);
-
-		// Freeze and hide the player while the inventory modal or the chat
-		// composer captures input, while a farmhouse/train/barn menu is open,
-		// while the fishing overlay is open, or while the train carries them.
-		// Swallow interact presses so closing an overlay doesn't immediately
-		// reopen the barn.
+		this.syncHerd();
 		if (
-			this.paused ||
-			blocked ||
-			isEmoteWheelOpen() ||
-			this.fishing.isPaused ||
-			!this.train.isParked()
+			runFarmPreUpdate(engine, step, this.updateRefs, {
+				paused: this.paused,
+				travelingToMaze: this.travelingToMaze,
+				inputManager: this.inputManager,
+			})
 		) {
-			freezeFarmPlayer(this.player, this.inputManager);
-			return;
+			this.travelingToMaze = true;
 		}
-
-		this.emotes.cancelOnAction(this.inputManager);
-		moveFarmPlayer(this.player, this.camera, engine, this.riding, this.inputManager.getMovementVector(), step, this.combo.moveSpeed * playerSpeedMultiplier(), farm?.land_level ?? 0, this.hud.landBorderHint, (pos) => this.hud.trackPlayer(pos));
-
-		this.rider.update();
-
-		updateFarmInteractions({
-			owner: this.owner,
-			isOwner: this.isOwner,
-			player: this.player,
-			input: this.inputManager,
-			train: this.train,
-			travel: this.travel,
-			barn: this.barn,
-			fishing: this.fishing,
-			riding: this.riding,
-			farmProps: this.farmProps,
-			farm,
-			npc: this.npc,
-			step,
-			npcStatus: useNpcStore.getState().status,
-			sign: this.sign,
-			animals: this.animals,
-			onTalkToNpc: this.onTalkToNpc,
-			onOpenHouse: this.onOpenHouse,
-			onOpenBrewery: this.onOpenBrewery,
-			onOpenSign: this.onOpenSign,
-			onUseSign: this.onOpenSignTravel,
-			report: (message) => this.hud.report(message),
-		});
-
-		if (canEditFarm(farm, this.isOwner))
-			farmActionOnSpace(this.inputManager, this.player.pos, (column, row) =>
-				this.performAction(column, row),
-			);
-		const changed = this.tileSync.sync(farm);
-		if (changed) this.hud.refresh();
-		this.tileSync.syncGrowing(farm, Date.now());
-		this.sweepFx.update(step);
-		this.combo.update();
 	}
 
 	private ownedFarm() {
@@ -324,7 +318,11 @@ export class FarmMapScene extends ex.Scene<SceneActivationData> {
 
 	private fillBucket(): void {
 		emitFillBucket(this.owner, (res) =>
-			this.hud.report(res.ok ? "Filled bucket with river water." : (res.error ?? "Could not fill bucket.")),
+			this.hud.report(
+				res.ok
+					? "Filled bucket with river water."
+					: (res.error ?? "Could not fill bucket."),
+			),
 		);
 	}
 	private performAction(column: number, row: number): void {

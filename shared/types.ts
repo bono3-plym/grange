@@ -122,7 +122,6 @@ export interface RunawayNotice {
 	species: string[];
 	at: number;
 }
-
 /** Permanent, owner-only potion bonuses mirrored from `player_effects`. */
 export interface PlayerEffects {
 	/** Luck Potion points: fishing, bonus produce, and rare seeds. */
@@ -161,6 +160,8 @@ export interface ActiveFarm {
 	sign_text: string;
 	/** Whether this farm owns a train (unlocked via the introductory storyline). */
 	has_train?: boolean;
+	/** The color of the farm's own horse, or null while it only has the starter herd. */
+	horse?: string | null;
 	fences: Array<{ x: number; y: number }>;
 	fence_count: number;
 	gates: FenceGate[];

@@ -115,15 +115,16 @@ export function npcDialogue(stage: NpcStage): string {
 		case "casino_directed":
 			return "Head into the Casino up north. There's someone you ought to meet!";
 		case "poker_won":
-		case "unlocked":
 			return "That steam train is looking mighty fine on your farm, partner!";
+		case "unlocked":
+			return "That steam train is looking mighty fine on your farm, partner! By the way, I've been growing a corn maze across the bridge — check it out at night, you might find something of value at the end!";
 	}
 }
 
 /** The line shown right after a successful hand-in. */
 export function npcSaleMessage(crop: NpcCrop): string {
 	if (crop === "tomato") {
-		return "Thank you kindly! I'm also after ten lettuce and ten wheat — I can sell you the seeds.";
+		return "Thank you kindly! Take that black horse by the barn too — she's yours now, so you can ride to the market before the train's ready. I'm also after ten lettuce and ten wheat — I can sell you the seeds.";
 	}
 	if (crop === "lettuce") {
 		return "Good lettuce. I still need ten wheat.";

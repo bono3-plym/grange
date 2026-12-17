@@ -1,5 +1,4 @@
 import * as ex from "excalibur";
-import type { HubArea } from "../../shared/types";
 import { isChatComposing } from "../chat/chatStore";
 import { playerSpeedMultiplier } from "../effects/playerEffects";
 import {
@@ -9,6 +8,7 @@ import {
 import { useNotificationStore } from "../notifications/notificationStore";
 import { useGameStore } from "../store";
 import { BonkFx } from "./bonkFx";
+import { CarriedHorse } from "./carriedHorse";
 import { depthForY } from "./depth";
 import { addFarmerGraphics, updateFarmerGraphics } from "./farmerSprite";
 import { FrameClock } from "./frameClock";
@@ -21,82 +21,39 @@ import {
 import { HubPlayers } from "./hubPlayers";
 import { InputManager } from "./InputManager";
 import { attachLeadFollowers, clearLeadFollowers, updateLeadFollowers } from "./leadFollowers";
-import { MAX_INTERACTION_DISTANCE } from "./interaction";
+import type { HorseColor } from "./horseResources";
+import {
+	nearbyInteraction,
+	remountOption,
+	runWalkInteraction,
+} from "./walkInteraction";
+import { publishWalkPresence, reportWalkPosition } from "./walkPresence";
 import { MAP_HEIGHT, MAP_WIDTH } from "./mapData";
 import { updateWalkingPlayer } from "./playerMovement";
-import type { WalkObstacle } from "./walkCollisions";
-import { cameraAxis } from "./viewport";
+import { applyWalkViewport, followWalkCamera } from "./walkCamera";
 import { publishViewTransform } from "./viewTransform";
 import {
 	clearEmoteOnAction,
 	emoteWheelFreezesFrame,
 	registerLocalEmoteHandler,
 } from "./walkingEmotes";
+import type {
+	SceneActivationData,
+	SceneInteraction,
+	SceneSpawn,
+	WalkingSceneOptions,
+	WorldArea,
+	WorldSceneName,
+} from "./walkingTypes";
 import { ensureSceneResources } from "./worldAssets";
 
-export type WorldArea =
-	| "Farm"
-	| "Marketplace"
-	| "Casino"
-	| "Livestock Market"
-	| "Bank";
-export type WorldSceneName =
-	| "farm-map"
-	| "marketplace"
-	| "casino"
-	| "livestock-market"
-	| "bank";
-
-export interface SceneSpawn {
-	x: number;
-	y: number;
-}
-
-export interface SceneInteraction {
-	position: ex.Vector;
-	prompt: string;
-	/** How close the player must stand for the prompt to show. Defaults to
-	 * MAX_INTERACTION_DISTANCE; large objects may declare a wider reach. */
-	radius?: number;
-	/** Controls whether the prompt shows; omit to always allow. */
-	canInteract?: () => boolean;
-	/** Travel to another scene when pressed. Omit for an in-place action. */
-	destination?: WorldSceneName;
-	destinationSpawn?: SceneSpawn;
-	/** When true, the destination's train plays its arrival animation. */
-	trainArriving?: boolean;
-	/** Runs after the interaction starts but before scene travel, e.g. to play
-	 * the train's departure animation. */
-	onTravel?: () => Promise<void>;
-	/** Runs instead of scene travel when the interaction is triggered. */
-	action?: () => void;
-}
-
-export interface SceneActivationData {
-	spawn?: SceneSpawn;
-	/** Set by a train trip so the arriving scene slides the train in. */
-	trainArriving?: boolean;
-}
-
-interface WalkingSceneOptions {
-	area: WorldArea;
-	spawn: ex.Vector;
-	interactions: SceneInteraction[];
-	obstacles: WalkObstacle[];
-	/** Shared hub areas show other players; leave unset for private scenes. */
-	hubArea?: HubArea | null;
-	onAreaChange: (area: WorldArea) => void;
-	onPromptChange: (prompt: string | null) => void;
-	/** Reports the local player's world position as it moves (throttled), so
-	 * the page can expose it to tests and tooling. */
-	onPlayerPosition?: (position: { x: number; y: number }) => void;
-	/** Right edge of the walkable world; omit for the default map width. */
-	worldWidth?: number;
-	/** Top edge and bottom edge of the walkable world. */
-	worldMinX?: number;
-	worldHeight?: number;
-	worldMinY?: number;
-}
+export type {
+	SceneActivationData,
+	SceneInteraction,
+	SceneSpawn,
+	WorldArea,
+	WorldSceneName,
+};
 
 export abstract class WalkingScene extends ex.Scene<SceneActivationData> {
 	protected player!: ex.Actor;
@@ -109,10 +66,19 @@ export abstract class WalkingScene extends ex.Scene<SceneActivationData> {
 	private clearLocalEmoteHandler?: () => void;
 	private bonkFx?: BonkFx;
 	private readonly playerSpeed = 160;
+
+	/** The horse the player rode into this scene, if any. */
+	protected carriedHorse?: CarriedHorse;
 	/** Last world position sent to `onPlayerPosition`, for move-throttling. */
 	private lastReportedPos: ex.Vector | null = null;
 	/** Wall-clock gameplay step; see `frameClock.ts`. */
 	protected readonly frameClock = new FrameClock();
+
+	/** Seats the player on the horse they rode in on. */
+	protected carryHorse(color: HorseColor): void {
+		this.carriedHorse ??= new CarriedHorse(this, this.player);
+		this.carriedHorse.attach(color);
+	}
 
 	/** A shovel click on another hub player is a cosmetic bonk. */
 	private readonly handleHubClick = (evt: ex.PointerEvent): void => {
@@ -221,8 +187,7 @@ export abstract class WalkingScene extends ex.Scene<SceneActivationData> {
 	 * tone instead of the shared grass green.
 	 */
 	protected applyViewport(engine: ex.Engine): void {
-		if (this.backgroundColor) engine.backgroundColor = this.backgroundColor;
-		this.camera.zoom = 1;
+		applyWalkViewport(engine, this.camera, this.backgroundColor);
 	}
 
 	/**
@@ -253,10 +218,11 @@ export abstract class WalkingScene extends ex.Scene<SceneActivationData> {
 		}
 		if (emoteWheelFreezesFrame(this.inputManager, this.player)) return;
 		const direction = this.inputManager.getMovementVector();
+		const mounted = this.carriedHorse?.isMounted ?? false;
 		updateWalkingPlayer(
 			this.player,
 			direction,
-			this.playerSpeed * playerSpeedMultiplier(),
+			this.playerSpeed * playerSpeedMultiplier() * (mounted ? 1.28 : 1),
 			step,
 			this.options.obstacles,
 			this.options.worldWidth,
@@ -264,53 +230,39 @@ export abstract class WalkingScene extends ex.Scene<SceneActivationData> {
 			this.options.worldMinX,
 			this.options.worldMinY,
 		);
-		if (this.options.worldWidth) {
-			const minX = this.options.worldMinX ?? 0;
-			const minY = this.options.worldMinY ?? 0;
-			const worldWidth = this.options.worldWidth;
-			const worldHeight = this.options.worldHeight ?? MAP_HEIGHT;
-			this.camera.pos = ex.vec(
-				cameraAxis(this.player.pos.x, engine.halfDrawWidth, minX, worldWidth),
-				cameraAxis(this.player.pos.y, engine.halfDrawHeight, minY, worldHeight),
-			);
-		}
+		followWalkCamera(engine, this.camera, this.player.pos, this.options);
 		clearEmoteOnAction(this.inputManager, this.player);
-		updateFarmerGraphics(this.player, direction);
+		if (mounted) this.carriedHorse?.follow(direction);
+		else updateFarmerGraphics(this.player, direction);
 		this.reportPosition();
-		if (
-			this.options.hubArea &&
-			useGameStore.getState().activeFarm?.has_train !== false
-		) {
-			publishHubPosition(this.player.pos.x, this.player.pos.y);
-		}
+		// The helper owns the train gate: untrained farms stay off the hub map.
+		publishWalkPresence(this.options.hubArea, this.player.pos);
 
-		const interaction = this.options.interactions.find(
-			(candidate) =>
-				(candidate.canInteract?.() ?? true) &&
-				this.player.pos.distance(candidate.position) <=
-					(candidate.radius ?? MAX_INTERACTION_DISTANCE),
-		);
-		this.setPrompt(interaction?.prompt ?? null);
-		if (interaction && this.inputManager.consumePress("KeyE")) {
-			this.setPrompt(null);
-			if (interaction.action) {
-				interaction.action();
-				return;
-			}
-			if (!interaction.destination) return;
-			this.traveling = true;
-			void this.travelTo(engine, interaction);
-		}
+		runWalkInteraction({
+			interaction: nearbyInteraction(
+				this.options.interactions,
+				this.player.pos,
+				mounted,
+			),
+			nextPrompt: (prompt) => this.setPrompt(prompt),
+			input: this.inputManager,
+			mounted,
+			dismount: () => this.carriedHorse?.dismount(),
+			startTravel: (interaction) => {
+				this.traveling = true;
+				void this.travelTo(engine, interaction);
+			},
+			remount: remountOption(this.carriedHorse, this.player.pos),
+		});
 	}
 
 	/** Reports the player's position when it has moved far enough to matter. */
 	private reportPosition(): void {
-		const report = this.options.onPlayerPosition;
-		if (!report) return;
-		const last = this.lastReportedPos;
-		if (last && last.distance(this.player.pos) < 12) return;
-		this.lastReportedPos = this.player.pos.clone();
-		report({ x: this.player.pos.x, y: this.player.pos.y });
+		this.lastReportedPos = reportWalkPosition(
+			this.player.pos,
+			this.lastReportedPos,
+			this.options.onPlayerPosition,
+		);
 	}
 
 	/** Plays any pre-travel animation, then hands off to the destination scene. */

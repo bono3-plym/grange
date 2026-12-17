@@ -1,10 +1,13 @@
 import type * as ex from "excalibur";
 import { useInventoryStore } from "../inventory/inventoryStore";
+import { useGameStore } from "../store";
 import { withinBreweryReach } from "./breweryData";
 import type { InputManager } from "./InputManager";
 import { useLeadStore } from "./leadStore";
 import {
 	FARM_HOUSE_REACH,
+	isNearFarmBridge,
+	isNearFarmRide,
 	isNearFarmTrain,
 	isNearFarmTrainCart,
 } from "./mapData";
@@ -28,6 +31,7 @@ export class FarmTravel {
 		private readonly onOpenMenu: () => void,
 		private readonly isOwner: boolean,
 		private readonly isNight: () => boolean = () => false,
+		private readonly onRideToMarketplace: (() => void) | null = null,
 	) {}
 
 	/**
@@ -66,6 +70,7 @@ export class FarmTravel {
 		onUseSign: (() => void) | null = null,
 		leadPrompt: string | null = null,
 		onReleaseLead: (() => void) | null = null,
+		mounted = false,
 	): void {
 		// R releases one led animal regardless of what owns the prompt.
 		if (leadPrompt && onReleaseLead && input.consumePress("KeyR")) {
@@ -108,6 +113,24 @@ export class FarmTravel {
 			this.setPrompt("The Hub World Market is closed at night.");
 			return;
 		}
+		// The road east of the farm is the rider's way into the marketplace,
+		// and it is deliberately not the train platform.
+		if (isNearFarmRide(player.pos.x, player.pos.y) && mounted && this.onRideToMarketplace) {
+			this.setPrompt(
+				this.isNight()
+					? "The Hub World Market is closed at night."
+					: "Press E to ride to the marketplace",
+			);
+			if (this.isNight()) return;
+			if (!input.consumePress("KeyE")) return;
+			this.setPrompt(null);
+			this.onRideToMarketplace();
+			return;
+		}
+if (nearTrain && this.isNight()) {
+			this.setPrompt("The Hub World Market is closed at night.");
+			return;
+		}
 		// Boarding works anywhere on the train; at the cart end the owner can
 		// also press C to open the cargo window. Splitting the key keeps the
 		// walk-up-and-board flow unchanged while cargo stays reachable.
@@ -138,6 +161,16 @@ export class FarmTravel {
 		}
 		if (leadPrompt) {
 			this.setPrompt(leadPrompt);
+			return;
+		}
+		const nearBridge = isNearFarmBridge(player.pos);
+		const hasTrain = useGameStore.getState().activeFarm?.has_train !== false;
+		if (nearBridge && !hasTrain) {
+			this.setPrompt("Unlock the train first before entering the corn maze.");
+			return;
+		}
+		if (nearBridge && hasTrain && !this.isNight()) {
+			this.setPrompt("The corn maze is only open at night.");
 			return;
 		}
 		this.setPrompt(null);
